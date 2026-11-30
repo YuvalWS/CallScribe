@@ -52,6 +52,37 @@ class LogAndExpiryTest {
         assertFalse(st.retryable)
     }
 
+    /** ivrit.ai's speaker separation breaks on some recordings: such a failure asks to resend without it. */
+    @Test fun speakerSeparationFailureAsksForPlainResend() {
+        val failed = """{"status":"FAILED","error":"handler: Argument #4: Padding size should be less than the corresponding input dimension, but got: padding (2, 2) at dimension 2 of input [1, 80, 2]"}"""
+        val st = IvritRunPodTranscriber.parseStatus(failed, 0.00034) as TranscriptionState.Failed
+        assertTrue(st.withoutDiarize)
+        val other = IvritRunPodTranscriber.parseStatus("""{"status":"FAILED","error":"handler: CUDA out of memory"}""", 0.00034) as TranscriptionState.Failed
+        assertFalse(other.withoutDiarize)
+    }
+
+    /** The resend really goes without speaker separation (the plain engine). */
+    @Test fun resendWithoutDiarizeUsesThePlainEngine() {
+        var sent = ""
+        submitWith { chain ->
+            val buf = okio.Buffer(); chain.request().body!!.writeTo(buf); sent = buf.readUtf8()
+            throw java.net.SocketTimeoutException("timeout")
+        }.let { }
+        assertTrue(sent.contains("\"engine\":\"faster-whisper\"")) // 30 s audio, diarize=false in submitWith's transcriber
+        val http = OkHttpClient.Builder().addInterceptor { chain ->
+            val buf = okio.Buffer(); chain.request().body!!.writeTo(buf); sent = buf.readUtf8()
+            throw java.net.SocketTimeoutException("timeout")
+        }.build()
+        val tr = IvritRunPodTranscriber("ep", "key", "m", true, 0.00034, http = http)
+        fun send(diarize: Boolean) = runBlocking {
+            runCatching { tr.submit(app.callscribe.providers.AudioInput(ByteArray(3000), "audio/mp4", "x.m4a", 60_000, diarize)) }
+            sent
+        }
+        assertTrue(send(true).contains("\"diarize\":true"))
+        assertTrue(send(false).contains("\"diarize\":false"))
+        assertTrue(sent.contains("\"engine\":\"faster-whisper\""))
+    }
+
     private fun submitWith(interceptor: okhttp3.Interceptor): app.callscribe.providers.ProviderError = runBlocking {
         val http = OkHttpClient.Builder().addInterceptor(interceptor).build()
         val tr = IvritRunPodTranscriber("ep", "key", "m", false, 0.00034, http = http)

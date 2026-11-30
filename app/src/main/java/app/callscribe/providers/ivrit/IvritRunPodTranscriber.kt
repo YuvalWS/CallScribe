@@ -71,7 +71,7 @@ class IvritRunPodTranscriber(
 
     override suspend fun submit(audio: AudioInput): String = withContext(Dispatchers.IO) {
         require(isConfigured()) { "RunPod endpoint or API key missing" }
-        val body = RunBody(model, diarizeFor(diarize, audio.durationMs), audio.bytes)
+        val body = RunBody(model, diarizeFor(diarize && audio.diarize, audio.durationMs), audio.bytes)
         val req = Request.Builder()
             .url("$baseUrl/$endpointId/run")
             .header("Authorization", "Bearer $apiKey")
@@ -189,6 +189,12 @@ class IvritRunPodTranscriber(
             return execMs + coldStart + IDLE_MS
         }
 
+        /**
+         * Errors from ivrit.ai's speaker separation (stable-whisper + pyannote) on some recordings — the same audio
+         * transcribes fine without it (measured: "Padding size should be less than … input [1, 80, 2]").
+         */
+        val DIARIZE_FAILURE = Regex("Padding size should be less|[Dd]iariz|No segments meet minimum duration")
+
         fun diarizeFor(wanted: Boolean, durationMs: Long) = wanted && (durationMs == 0L || durationMs >= MIN_DIARIZE_MS)
 
         /** The JSON before and after the base64 audio (each half includes the string's quote). Pure — unit-tested. */
@@ -244,7 +250,12 @@ class IvritRunPodTranscriber(
                     }
                     TranscriptionState.Done(Transcript(textOut, segments, "he", output.toString()), cost)
                 }
-                "FAILED" -> TranscriptionState.Failed("RunPod job failed: ${obj["error"]?.toString()?.take(300) ?: "unknown"}", false)
+                "FAILED" -> {
+                    val error = obj["error"]?.toString() ?: "unknown"
+                    TranscriptionState.Failed(
+                        "RunPod job failed: ${error.take(300)}", false, withoutDiarize = DIARIZE_FAILURE.containsMatchIn(error),
+                    )
+                }
                 "CANCELLED", "TIMED_OUT" -> TranscriptionState.Failed("RunPod job $status", true)
                 else -> TranscriptionState.Pending(status) // IN_QUEUE, IN_PROGRESS
             }

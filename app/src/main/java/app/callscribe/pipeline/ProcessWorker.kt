@@ -66,7 +66,10 @@ class ProcessWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
 
     override suspend fun doWork(): Result {
         val res = work()
-        if (res !is Result.Retry) submitCounts().edit().remove(this.id.toString()).apply()
+        if (res !is Result.Retry) {
+            submitCounts().edit().remove(this.id.toString()).apply()
+            progress().edit().remove(this.id.toString()).apply()
+        }
         return res
     }
 
@@ -94,22 +97,29 @@ class ProcessWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         val settings = graph.settings.get()
 
         try {
-            if (STEP_EXPORT in steps) export(row, settings.webhookUrl)
+            // A step this request already finished isn't done again when Android stops and restarts the request
+            // (it does when the app leaves the screen): that re-paid for transcripts and then hit the upload limit.
+            if (STEP_EXPORT in steps && !isDone(STEP_EXPORT)) { export(row, settings.webhookUrl); markDone(STEP_EXPORT) }
 
-            if (STEP_TRANSCRIBE in steps && (force || row.transcriptText == null || row.providerJobId != null)) {
+            if (STEP_TRANSCRIBE in steps && !isDone(STEP_TRANSCRIBE) &&
+                (force || row.transcriptText == null || row.providerJobId != null)
+            ) {
                 when (val r = transcribe(row, force)) {
                     is Outcome.Retry -> {
                         Logx.i(TAG, "call $id: retry later (attempt $runAttemptCount): ${r.reason}")
                         return if (runAttemptCount < MAX_ATTEMPTS) Result.retry() else fail(id, r.reason, bulk)
                     }
                     is Outcome.Fail -> return fail(id, r.reason, bulk)
-                    Outcome.Ok -> {}
+                    Outcome.Ok -> markDone(STEP_TRANSCRIBE)
                 }
                 row = dao.get(id)!!
             }
 
-            if (STEP_ANALYZE in steps && row.transcriptText != null && (force || row.verdict == null || STEP_TRANSCRIBE in steps)) {
+            if (STEP_ANALYZE in steps && !isDone(STEP_ANALYZE) && row.transcriptText != null &&
+                (force || row.verdict == null || STEP_TRANSCRIBE in steps)
+            ) {
                 analyze(row)
+                markDone(STEP_ANALYZE)
                 row = dao.get(id)!!
             }
             if (!bulk) graph.notifier.notifyResult(row)
@@ -149,16 +159,24 @@ class ProcessWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         kind + if (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)) "" else " (no internet)"
     }.getOrDefault("unknown")
 
+    /** Android's stop reasons (JobParameters.STOP_REASON_*), in words. */
     private fun stopReasonName(r: Int) = when (r) {
-        WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY -> "network lost"
-        WorkInfo.STOP_REASON_TIMEOUT -> "time limit"
         WorkInfo.STOP_REASON_CANCELLED_BY_APP -> "cancelled"
-        WorkInfo.STOP_REASON_PREEMPT -> "pre-empted"
-        WorkInfo.STOP_REASON_QUOTA -> "background quota"
+        WorkInfo.STOP_REASON_PREEMPT -> "pre-empted by other work"
+        WorkInfo.STOP_REASON_TIMEOUT -> "time limit"
         WorkInfo.STOP_REASON_DEVICE_STATE -> "device state (Doze)"
-        WorkInfo.STOP_REASON_SYSTEM_PROCESSING -> "system"
-        WorkInfo.STOP_REASON_USER -> "user"
+        WorkInfo.STOP_REASON_CONSTRAINT_BATTERY_NOT_LOW -> "battery low"
+        WorkInfo.STOP_REASON_CONSTRAINT_CHARGING -> "charger unplugged"
+        WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY -> "network lost"
+        WorkInfo.STOP_REASON_CONSTRAINT_DEVICE_IDLE -> "device no longer idle"
+        WorkInfo.STOP_REASON_CONSTRAINT_STORAGE_NOT_LOW -> "storage low"
+        WorkInfo.STOP_REASON_QUOTA -> "background quota used up"
+        WorkInfo.STOP_REASON_BACKGROUND_RESTRICTION -> "background restriction (battery setting)"
         WorkInfo.STOP_REASON_APP_STANDBY -> "app standby"
+        WorkInfo.STOP_REASON_USER -> "stopped by the user"
+        WorkInfo.STOP_REASON_SYSTEM_PROCESSING -> "system"
+        WorkInfo.STOP_REASON_ESTIMATED_APP_LAUNCH_TIME_CHANGED -> "app launch expected"
+        WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT -> "foreground time limit"
         else -> "reason $r"
     }
 
@@ -185,7 +203,8 @@ class ProcessWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         var row = row0
         // Resume a job submitted by an earlier attempt instead of paying twice.
         var jobId = row.providerJobId.takeIf { row.transcriberId == tr.id && !(force && runAttemptCount == 0) }
-        // A job whose result expired is sent once more (counted in MAX_SUBMITS).
+        var diarize = true
+        // A job whose result expired, or whose speaker separation broke, is sent once more (counted in MAX_SUBMITS).
         while (true) {
             if (jobId == null) {
                 val submits = submitCounts().getInt(this.id.toString(), 0)
@@ -194,7 +213,7 @@ class ProcessWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
                 }
                 submitCounts().edit().putInt(this.id.toString(), submits + 1).apply()
                 dao.setStatus(row.id, Status.TRANSCRIBING)
-                val audio = loadAudio(row, tr.maxUploadBytes)
+                val audio = loadAudio(row, tr.maxUploadBytes, diarize)
                 Logx.i(TAG, "call ${row.id}: uploading ${audio.bytes.size / 1024} KB (${row.durationMs / 1000} s audio), paid upload ${submits + 1} of $MAX_SUBMITS")
                 jobId = try {
                     tr.submit(audio)
@@ -229,6 +248,9 @@ class ProcessWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
                         if (st.resubmit) {
                             Logx.w(TAG, "call ${row.id}: ${st.message}; sending again")
                             jobId = null; expired = true
+                        } else if (st.withoutDiarize && diarize) {
+                            Logx.w(TAG, "call ${row.id}: speaker separation failed (${st.message.take(120)}); sending again without it")
+                            diarize = false; jobId = null; expired = true
                         } else {
                             return if (st.retryable) Outcome.Retry(st.message) else Outcome.Fail(st.message)
                         }
@@ -300,21 +322,29 @@ class ProcessWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         }
     }
 
-    private fun loadAudio(row: RecordingEntity, maxBytes: Long): AudioInput {
+    private fun loadAudio(row: RecordingEntity, maxBytes: Long, diarize: Boolean = true): AudioInput {
         val uri = Uri.parse(row.uri)
         if (row.sizeBytes in 1..maxBytes) {
             val bytes = applicationContext.contentResolver.openInputStream(uri)!!.use { it.readBytes() }
-            return AudioInput(bytes, "audio/mp4", row.displayName, row.durationMs)
+            return AudioInput(bytes, "audio/mp4", row.displayName, row.durationMs, diarize)
         }
         val compressed = AudioCompressor(applicationContext).compress(uri)
         if (compressed.size > maxBytes) {
             throw ProviderError("Recording too long for this provider even after compression (${compressed.size / 1_000_000} MB)", false)
         }
-        return AudioInput(compressed, "audio/mp4", row.displayName, row.durationMs)
+        return AudioInput(compressed, "audio/mp4", row.displayName, row.durationMs, diarize)
     }
 
     /** Paid submissions made by this work request (keyed by its WorkManager id), see [MAX_SUBMITS]. */
     private fun submitCounts() = applicationContext.getSharedPreferences("submits", Context.MODE_PRIVATE)
+
+    /** Steps this work request has finished (keyed by its WorkManager id), kept across Android's stops and restarts. */
+    private fun progress() = applicationContext.getSharedPreferences("process_progress", Context.MODE_PRIVATE)
+    private fun isDone(step: String) = step in progress().getString(this.id.toString(), "").orEmpty().split(',')
+    private fun markDone(step: String) {
+        val done = progress().getString(this.id.toString(), "").orEmpty().split(',').filter { it.isNotBlank() } + step
+        progress().edit().putString(this.id.toString(), done.joinToString(",")).apply()
+    }
 
     private fun timeoutMarks() = applicationContext.getSharedPreferences("ondevice_timeouts", Context.MODE_PRIVATE)
 
