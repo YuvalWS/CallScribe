@@ -22,7 +22,7 @@ One workflow file, `.github/workflows/ci.yml`, two jobs:
 | Job | Runs on | What it does |
 |---|---|---|
 | `build` | every trigger | JDK 21 + Android platform 37 → `:app:testDebugUnitTest` → APK → upload as workflow artifact. On PRs and `dev` it builds `assembleDebug` (fast, no R8). On a push to `main` it builds `assembleRelease` instead (R8 + release signing) — the debug APK is skipped there to save minutes. |
-| `publish` | push to `main` only, after `build` succeeds | Downloads the release APK artifact, creates tag `v<versionName>`, writes release notes from `git log <previous tag>..HEAD`, and runs `gh release create` with the APK attached. No Gradle, ~15 s. |
+| `publish` | push to `main` only, after `build` succeeds | Downloads the release APK artifact, creates tag `v<versionName>`, writes release notes from `git log <previous tag>..HEAD`, and runs `gh release create` with the APK and `callscribe-<version>-mapping.txt.gz` attached (R8's name map, ≈ 12 MB: decodes the release log's stack traces with `retrace`). No Gradle, ~15 s. |
 
 Why one file / two jobs: tests run once per event (no duplicate workflow on `main`), and only the tiny
 `publish` job gets `contents: write`; the build job (which runs PR code) stays read-only.

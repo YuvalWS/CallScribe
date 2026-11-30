@@ -7,6 +7,7 @@ import app.callscribe.providers.Segment
 import app.callscribe.providers.Transcriber
 import app.callscribe.providers.Transcript
 import app.callscribe.providers.TranscriptionState
+import app.callscribe.providers.networkMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -70,16 +71,22 @@ class IvritRunPodTranscriber(
 
     override suspend fun submit(audio: AudioInput): String = withContext(Dispatchers.IO) {
         require(isConfigured()) { "RunPod endpoint or API key missing" }
+        val body = RunBody(model, diarizeFor(diarize, audio.durationMs), audio.bytes)
         val req = Request.Builder()
             .url("$baseUrl/$endpointId/run")
             .header("Authorization", "Bearer $apiKey")
-            .post(RunBody(model, diarizeFor(diarize, audio.durationMs), audio.bytes))
+            .post(body)
             .build()
-        http.newCall(req).execute().use { resp ->
-            val text = resp.body.string()
-            if (!resp.isSuccessful) throw httpError(resp.code, text)
-            val obj = Json.parseToJsonElement(text).jsonObject
-            obj["id"]?.jsonPrimitive?.contentOrNull ?: throw ProviderError("RunPod: no job id in response: ${text.take(200)}", false)
+        try {
+            http.newCall(req).execute().use { resp ->
+                val text = resp.body.string()
+                if (!resp.isSuccessful) throw httpError(resp.code, text)
+                val obj = Json.parseToJsonElement(text).jsonObject
+                obj["id"]?.jsonPrimitive?.contentOrNull ?: throw ProviderError("RunPod: no job id in response: ${text.take(200)}", false)
+            }
+        } catch (e: java.io.IOException) {
+            // Only a fully sent upload can have started a (paid) job; one cut off earlier never reached RunPod.
+            throw ProviderError(networkMessage("RunPod", e), retryable = true, notSent = !body.sent)
         }
     }
 
@@ -89,7 +96,9 @@ class IvritRunPodTranscriber(
             .header("Authorization", "Bearer $apiKey")
             .get()
             .build()
-        http.newCall(req).execute().use { resp ->
+        try { http.newCall(req).execute() } catch (e: java.io.IOException) {
+            throw ProviderError(networkMessage("RunPod", e), retryable = true, notSent = true) // checking is free
+        }.use { resp ->
             val text = resp.body.string()
             // RunPod keeps a finished job's result for 30 minutes only; Android can hold the app's next check back longer.
             if (resp.code == 404) return@withContext TranscriptionState.Failed(EXPIRED, retryable = false, resubmit = true)
@@ -127,6 +136,9 @@ class IvritRunPodTranscriber(
             val (h, t) = envelope(model, diarize)
             head = h.toByteArray(); tail = t.toByteArray()
         }
+        /** The whole request was written out; until then RunPod can't have started a job. */
+        @Volatile var sent = false
+            private set
         override fun contentType() = JSON
         override fun contentLength() = head.size + 4L * ((audio.size + 2) / 3) + tail.size
         override fun writeTo(sink: BufferedSink) {
@@ -139,6 +151,8 @@ class IvritRunPodTranscriber(
                 i += n
             }
             sink.write(tail)
+            sink.flush()
+            sent = true
         }
     }
 

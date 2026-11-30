@@ -48,6 +48,11 @@ class ProcessWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         const val STEP_ANALYZE = "analyze"
         private const val TAG = "ProcessWorker"
         /** Retries for "still waiting" / temporary provider errors (each attempt polls for up to [POLL_MS]). */
+        /**
+         * Runs of one request. While Android sees no network at all a run doesn't start (the work waits for a
+         * connection without using runs); these are for a server error, or a network that's up but not getting
+         * through. With the 30 s doubling backoff, 6 runs span ~15 minutes.
+         */
         private const val MAX_ATTEMPTS = 6
         /** Paid uploads per request at most, however many retries happen: retries normally resume the same job. */
         const val MAX_SUBMITS = 2
@@ -70,7 +75,7 @@ class ProcessWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         val steps = inputData.getString(KEY_STEPS).orEmpty().split(',').filter { it.isNotBlank() }.toSet()
         val force = inputData.getBoolean(KEY_FORCE, false)
         val bulk = inputData.getBoolean(KEY_BULK, false)
-        Logx.i(TAG, "call $id: start steps=$steps bulk=$bulk attempt=$runAttemptCount")
+        Logx.i(TAG, "call $id: start steps=$steps bulk=$bulk attempt=$runAttemptCount network=${networkState()}")
         if (!bulk) return run(id, steps, force, bulk = false)
         val row = dao.get(id) ?: return Result.success()
         if (!graph.bulk.mayProceed(row)) { Logx.i(TAG, "call $id: skipped (bulk run stopped)"); return Result.success() }
@@ -111,16 +116,50 @@ class ProcessWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             Logx.i(TAG, "call $id: done (${row.status})")
             return Result.success()
         } catch (e: kotlinx.coroutines.CancellationException) {
+            Logx.w(TAG, "call $id: stopped by Android (${stopReasonName(stopReason)}), it runs again later")
             throw e // stopped by WorkManager; it reschedules (or the time-limit handler already recorded why)
         } catch (e: ProviderError) {
-            Logx.w(TAG, "provider error", e)
+            Logx.w(TAG, "call $id: ${e.message}")
             return if (e.retryable && runAttemptCount < MAX_ATTEMPTS) {
-                dao.setStatus(id, row.status, e.message); Result.retry()
+                dao.setStatus(id, dao.get(id)?.status ?: row.status, "${e.message} — will try again"); Result.retry()
             } else fail(id, e.message ?: "error", bulk)
+        } catch (e: java.io.IOException) {
+            // A network failure in another step (export, analysis): wait for the connection like the upload does.
+            val msg = app.callscribe.providers.networkMessage("the server", e)
+            Logx.w(TAG, "call $id: $msg", e)
+            return if (runAttemptCount < MAX_ATTEMPTS) {
+                dao.setStatus(id, dao.get(id)?.status ?: row.status, "$msg — will try again"); Result.retry()
+            } else fail(id, msg, bulk)
         } catch (e: Exception) {
-            Logx.e(TAG, "processing failed", e)
+            Logx.e(TAG, "call $id: processing failed (attempt $runAttemptCount)", e)
             return if (runAttemptCount < 2) Result.retry() else fail(id, e.message ?: e.javaClass.simpleName, bulk)
         }
+    }
+
+    /** "wifi", "cellular (no internet)", "none": what Android reports when the run starts. */
+    private fun networkState(): String = runCatching {
+        val cm = applicationContext.getSystemService(android.net.ConnectivityManager::class.java)
+        val caps = cm.activeNetwork?.let(cm::getNetworkCapabilities) ?: return "none"
+        val kind = when {
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+            else -> "other"
+        }
+        kind + if (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)) "" else " (no internet)"
+    }.getOrDefault("unknown")
+
+    private fun stopReasonName(r: Int) = when (r) {
+        WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY -> "network lost"
+        WorkInfo.STOP_REASON_TIMEOUT -> "time limit"
+        WorkInfo.STOP_REASON_CANCELLED_BY_APP -> "cancelled"
+        WorkInfo.STOP_REASON_PREEMPT -> "pre-empted"
+        WorkInfo.STOP_REASON_QUOTA -> "background quota"
+        WorkInfo.STOP_REASON_DEVICE_STATE -> "device state (Doze)"
+        WorkInfo.STOP_REASON_SYSTEM_PROCESSING -> "system"
+        WorkInfo.STOP_REASON_USER -> "user"
+        WorkInfo.STOP_REASON_APP_STANDBY -> "app standby"
+        else -> "reason $r"
     }
 
     private suspend fun fail(id: Long, reason: String, bulk: Boolean = false): Result {
@@ -156,8 +195,17 @@ class ProcessWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
                 submitCounts().edit().putInt(this.id.toString(), submits + 1).apply()
                 dao.setStatus(row.id, Status.TRANSCRIBING)
                 val audio = loadAudio(row, tr.maxUploadBytes)
-                Logx.i(TAG, "call ${row.id}: uploading ${audio.bytes.size / 1024} KB (${row.durationMs / 1000} s audio)")
-                jobId = tr.submit(audio)
+                Logx.i(TAG, "call ${row.id}: uploading ${audio.bytes.size / 1024} KB (${row.durationMs / 1000} s audio), paid upload ${submits + 1} of $MAX_SUBMITS")
+                jobId = try {
+                    tr.submit(audio)
+                } catch (e: ProviderError) {
+                    // Never reached the server (no connection): not a paid attempt, so it doesn't use one up.
+                    if (e.notSent) {
+                        submitCounts().edit().putInt(this.id.toString(), submits).apply()
+                        Logx.i(TAG, "call ${row.id}: upload didn't reach the server, not counted")
+                    }
+                    throw e
+                }
                 Logx.i(TAG, "call ${row.id}: submitted")
                 row = dao.get(row.id)!!.copy(providerJobId = jobId, transcriberId = tr.id, status = Status.TRANSCRIBING, error = null)
                 dao.update(row)

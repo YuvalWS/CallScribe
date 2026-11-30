@@ -63,12 +63,24 @@ object Logx {
 
     fun clear() { file?.let { File(it.path + ".1").delete(); it.delete() } }
 
+    /**
+     * An error for the log: the whole cause chain first (readable even in the release build, where R8 shortens code
+     * names), then the top frames — decode those with the release's `-mapping.txt` and R8's retrace.
+     * Pure — unit-tested.
+     */
+    fun describe(t: Throwable, frames: Int = 8): String {
+        val chain = generateSequence(t) { it.cause.takeIf { c -> c !== it } }.take(5)
+            .mapIndexed { i, e -> (if (i == 0) "" else "  caused by ") + "${e.javaClass.name}: ${e.message}" }
+        val stack = t.stackTrace.take(frames).map { "    at $it" }
+        return (chain + stack).joinToString("\n")
+    }
+
     @Synchronized
     private fun write(level: Char, area: String, msg: String, t: Throwable?) {
         val f = file ?: return
         runCatching {
             if (f.length() > MAX_BYTES) f.renameTo(File(f.path + ".1"))
-            val err = t?.let { "\n" + Log.getStackTraceString(it).lineSequence().take(15).joinToString("\n") }.orEmpty()
+            val err = t?.let { "\n" + describe(it) }.orEmpty()
             f.appendText("${TS.format(LocalDateTime.now())} $level $area: $msg$err\n")
         }
     }

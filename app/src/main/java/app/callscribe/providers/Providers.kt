@@ -77,7 +77,16 @@ interface CallAnalyzer {
     suspend fun analyze(transcript: String, meta: CallMeta): AnalysisResult
 }
 
-class ProviderError(message: String, val retryable: Boolean) : Exception(message)
+/** [notSent]: the request never reached the provider (no connection), so nothing was charged. */
+class ProviderError(message: String, val retryable: Boolean, val notSent: Boolean = false) : Exception(message)
+
+/** A plain-language reason for a network failure. Pure — unit-tested. */
+fun networkMessage(provider: String, e: java.io.IOException): String = when (e) {
+    is java.net.UnknownHostException, is java.net.ConnectException, is java.net.NoRouteToHostException ->
+        "No internet connection: couldn't reach $provider"
+    is java.net.SocketTimeoutException -> "$provider didn't answer in time"
+    else -> "The connection to $provider broke off (${e.javaClass.simpleName})"
+}
 
 /** Maps provider ids to implementations built from the current settings. Add new providers here. */
 class ProviderRegistry(
