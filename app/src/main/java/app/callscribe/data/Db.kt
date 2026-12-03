@@ -54,6 +54,10 @@ interface RecordingDao {
 
     @Query("DELETE FROM recordings WHERE fileMissing = 1")
     suspend fun deleteMissing(): Int
+
+    /** Records the Drive copy of a call; leaves updatedAt alone (it isn't a change to the call). */
+    @Query("UPDATE recordings SET backupSum = :sum, backedUpAt = :at WHERE contentHash = :hash")
+    suspend fun setBackedUp(hash: String, sum: String, at: Long)
 }
 
 @Dao
@@ -114,9 +118,15 @@ object PolicyMigrations {
 
     /** v6 → v7: a policy's retention can start from a date ("only calls from now on"). 0 = all calls, as before. */
     val SQL_6_7 = listOf("ALTER TABLE policies ADD COLUMN appliesFromSec INTEGER NOT NULL DEFAULT 0")
+
+    /** v7 → v8: which version of each call is on Google Drive (for the "backed up" mark). */
+    val SQL_7_8 = listOf(
+        "ALTER TABLE recordings ADD COLUMN backupSum TEXT",
+        "ALTER TABLE recordings ADD COLUMN backedUpAt INTEGER",
+    )
 }
 
-@Database(entities = [RecordingEntity::class, PolicyEntity::class], version = 7, exportSchema = true)
+@Database(entities = [RecordingEntity::class, PolicyEntity::class], version = 8, exportSchema = true)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun recordings(): RecordingDao
     abstract fun policies(): PolicyDao
@@ -175,9 +185,13 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) = PolicyMigrations.SQL_6_7.forEach(db::execSQL)
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) = PolicyMigrations.SQL_7_8.forEach(db::execSQL)
+        }
+
         fun create(context: Context): AppDatabase =
             Room.databaseBuilder(context, AppDatabase::class.java, "callscribe.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .build()
     }
 }

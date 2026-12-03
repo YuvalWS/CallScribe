@@ -104,6 +104,31 @@ class DriveBackupTest {
         var deleted = setOf<String>()
         override suspend fun deletedHashes() = deleted
         override suspend fun forgetDeleted(hashes: Set<String>) { deleted = deleted - hashes }
+        val marked = mutableMapOf<String, String>()
+        override suspend fun markBackedUp(sums: Map<String, String>) { marked += sums }
+    }
+
+    /** Each call gets a "backed up" mark that holds until the call changes; already-marked calls aren't written again. */
+    @Test fun callsAreMarkedBackedUp() = runBlocking {
+        val drive = FakeDriveApi()
+        val engine = DriveBackupEngine(drive, ZoneOffset.UTC)
+        val src = Source(listOf(rec(1), rec(2)))
+        engine.backup(dev, src, includeAudio = false, nowSec = now)
+        assertEquals(setOf(rec(1).contentHash, rec(2).contentHash), src.marked.keys)
+        // The app stores the marks; the next run only marks what changed.
+        src.rows = src.rows.map { it.copy(backupSum = src.marked[it.contentHash], backedUpAt = 1) }
+        assertTrue(src.rows.all(BackupFormat::isBackedUp))
+        src.marked.clear()
+        engine.backup(dev, src, includeAudio = false, nowSec = now)
+        assertTrue(src.marked.isEmpty())
+        // The mark itself is not part of the Drive copy: storing it doesn't make the call "changed".
+        assertEquals(BackupFormat.sum(BackupFormat.encodeCall(rec(1))), BackupFormat.sum(BackupFormat.encodeCall(src.rows[0])))
+        // A change to the call clears the mark until the next backup.
+        val edited = src.rows[1].copy(summary = "new")
+        assertFalse(BackupFormat.isBackedUp(edited))
+        src.rows = listOf(src.rows[0], edited)
+        engine.backup(dev, src, includeAudio = false, nowSec = now)
+        assertEquals(setOf(rec(2).contentHash), src.marked.keys)
     }
 
     @Test fun callDeletedInTheAppIsTrashedOnDrive() = runBlocking {

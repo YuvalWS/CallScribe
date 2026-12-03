@@ -16,6 +16,7 @@ import app.callscribe.providers.ProviderRegistry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** Tiny manual dependency graph. */
@@ -64,5 +65,9 @@ class CallScribeApp : Application() {
             ?.filter { System.currentTimeMillis() - it.lastModified() > 60 * 60_000 }
             ?.forEach { it.delete() }
         WorkScheduler.armAll(this)
+        // The daily Drive backup must exist whenever backup is on (it was missing for a week once, unnoticed).
+        graph.appScope.launch {
+            runCatching { graph.drive.ensureScheduled() }.onFailure { Logx.w("App", "couldn't schedule the Drive backup", it) }
+        }
     }
 }

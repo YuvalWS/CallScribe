@@ -124,6 +124,7 @@ class ProcessWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
             }
             if (!bulk) graph.notifier.notifyResult(row)
             Logx.i(TAG, "call $id: done (${row.status})")
+            runCatching { graph.drive.backupSoon() }.onFailure { Logx.w(TAG, "couldn't queue the Drive backup", it) }
             return Result.success()
         } catch (e: kotlinx.coroutines.CancellationException) {
             Logx.w(TAG, "call $id: stopped by Android (${stopReasonName(stopReason)}), it runs again later")
@@ -159,26 +160,7 @@ class ProcessWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         kind + if (caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)) "" else " (no internet)"
     }.getOrDefault("unknown")
 
-    /** Android's stop reasons (JobParameters.STOP_REASON_*), in words. */
-    private fun stopReasonName(r: Int) = when (r) {
-        WorkInfo.STOP_REASON_CANCELLED_BY_APP -> "cancelled"
-        WorkInfo.STOP_REASON_PREEMPT -> "pre-empted by other work"
-        WorkInfo.STOP_REASON_TIMEOUT -> "time limit"
-        WorkInfo.STOP_REASON_DEVICE_STATE -> "device state (Doze)"
-        WorkInfo.STOP_REASON_CONSTRAINT_BATTERY_NOT_LOW -> "battery low"
-        WorkInfo.STOP_REASON_CONSTRAINT_CHARGING -> "charger unplugged"
-        WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY -> "network lost"
-        WorkInfo.STOP_REASON_CONSTRAINT_DEVICE_IDLE -> "device no longer idle"
-        WorkInfo.STOP_REASON_CONSTRAINT_STORAGE_NOT_LOW -> "storage low"
-        WorkInfo.STOP_REASON_QUOTA -> "background quota used up"
-        WorkInfo.STOP_REASON_BACKGROUND_RESTRICTION -> "background restriction (battery setting)"
-        WorkInfo.STOP_REASON_APP_STANDBY -> "app standby"
-        WorkInfo.STOP_REASON_USER -> "stopped by the user"
-        WorkInfo.STOP_REASON_SYSTEM_PROCESSING -> "system"
-        WorkInfo.STOP_REASON_ESTIMATED_APP_LAUNCH_TIME_CHANGED -> "app launch expected"
-        WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT -> "foreground time limit"
-        else -> "reason $r"
-    }
+    private fun stopReasonName(r: Int) = workStopReason(r)
 
     private suspend fun fail(id: Long, reason: String, bulk: Boolean = false): Result {
         Logx.w(TAG, "call $id: failed: $reason")
@@ -421,4 +403,25 @@ class ProcessWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         }
         dao.update(dao.get(row.id)!!.copy(exportedAt = System.currentTimeMillis()))
     }
+}
+
+/** Android's stop reasons for background work (WorkInfo.STOP_REASON_*), in words. */
+fun workStopReason(r: Int) = when (r) {
+    WorkInfo.STOP_REASON_CANCELLED_BY_APP -> "cancelled"
+    WorkInfo.STOP_REASON_PREEMPT -> "pre-empted by other work"
+    WorkInfo.STOP_REASON_TIMEOUT -> "time limit"
+    WorkInfo.STOP_REASON_DEVICE_STATE -> "device state (Doze)"
+    WorkInfo.STOP_REASON_CONSTRAINT_BATTERY_NOT_LOW -> "battery low"
+    WorkInfo.STOP_REASON_CONSTRAINT_CHARGING -> "charger unplugged"
+    WorkInfo.STOP_REASON_CONSTRAINT_CONNECTIVITY -> "network lost"
+    WorkInfo.STOP_REASON_CONSTRAINT_DEVICE_IDLE -> "device no longer idle"
+    WorkInfo.STOP_REASON_CONSTRAINT_STORAGE_NOT_LOW -> "storage low"
+    WorkInfo.STOP_REASON_QUOTA -> "background quota used up"
+    WorkInfo.STOP_REASON_BACKGROUND_RESTRICTION -> "background restriction (battery setting)"
+    WorkInfo.STOP_REASON_APP_STANDBY -> "app standby"
+    WorkInfo.STOP_REASON_USER -> "stopped by the user"
+    WorkInfo.STOP_REASON_SYSTEM_PROCESSING -> "system"
+    WorkInfo.STOP_REASON_ESTIMATED_APP_LAUNCH_TIME_CHANGED -> "app launch expected"
+    WorkInfo.STOP_REASON_FOREGROUND_SERVICE_TIMEOUT -> "foreground time limit"
+    else -> "reason $r"
 }

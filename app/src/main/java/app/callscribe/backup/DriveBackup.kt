@@ -40,6 +40,9 @@ class DriveBackup(private val context: Context, private val graph: AppGraph) {
         private const val PERIODIC = "drive-backup"
         private const val NOW = "drive-backup-now"
         private const val NEXT = "drive-backup-next"
+        private const val SOON = "drive-backup-soon"
+        /** A processed call is backed up this long after the last one finished (several calls go in one run). */
+        private val SOON_DELAY = Duration.ofMinutes(10)
         private const val RESTORE = "drive-restore"
         /**
          * Stay inside the job time limit: 10 minutes on stock Android, but Samsung was measured stopping this job after
@@ -73,6 +76,29 @@ class DriveBackup(private val context: Context, private val graph: AppGraph) {
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, Duration.ofMinutes(15))
                 .build(),
         )
+    }
+
+    /** Makes sure the daily backup is scheduled (at app start); keeps the current schedule's timing. */
+    suspend fun ensureScheduled() {
+        if (settings.get().enabled) reschedule()
+    }
+
+    /**
+     * After a call was transcribed or summarized: back it up in [SOON_DELAY] (with the user's Wi-Fi / charging
+     * choices) instead of waiting for the daily run. One waiting run serves all calls finished meanwhile.
+     */
+    suspend fun backupSoon() {
+        val s = settings.get()
+        if (!s.enabled || s.needsSignIn) return
+        val waiting = withContext(Dispatchers.IO) { wm.getWorkInfosForUniqueWork(SOON).get() }
+            .any { it.state == androidx.work.WorkInfo.State.ENQUEUED }
+        if (waiting) return
+        wm.enqueueUniqueWork(
+            SOON, ExistingWorkPolicy.APPEND_OR_REPLACE, // after a run that is going on now, which may have missed the call
+            OneTimeWorkRequestBuilder<DriveBackupWorker>().setConstraints(constraints(s)).setInitialDelay(SOON_DELAY)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, Duration.ofMinutes(15)).build(),
+        )
+        Logx.d(TAG, "backup queued in ${SOON_DELAY.toMinutes()} min")
     }
 
     /** "Back up now": any network, not waiting for Wi-Fi or charging. */
@@ -149,7 +175,10 @@ class DriveBackup(private val context: Context, private val graph: AppGraph) {
     private suspend fun runLocked(restoreFrom: BackupInfo?, downloadAudio: Boolean): ListenableWorker.Result {
         val restore = restoreFrom != null
         val s = settings.get()
-        if (!restore && !s.enabled) return ListenableWorker.Result.success()
+        if (!restore && !s.enabled) {
+            Logx.i(TAG, "backup is off: nothing to do"); return ListenableWorker.Result.success()
+        }
+        Logx.i(TAG, if (restore) "restore from ${restoreFrom!!.name} starts" else "backup starts")
         val start = System.currentTimeMillis()
         settings.update { it.copy(lastAttemptMs = start) }
         return try {
@@ -168,11 +197,15 @@ class DriveBackup(private val context: Context, private val graph: AppGraph) {
                 if (rep.incomplete) continueLater()
             }
             ListenableWorker.Result.success()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e // stopped by Android: the worker logs why, WorkManager runs it again
         } catch (e: DriveAuthRequiredException) {
+            Logx.w(TAG, "backup paused: Google needs the user to sign in again (${e.message})")
             settings.update { it.copy(needsSignIn = true, lastResult = e.message.orEmpty()) }
             graph.notifier.notifyBackupSignIn()
             ListenableWorker.Result.success()
         } catch (e: IOException) {
+            Logx.w(TAG, "backup: ${app.callscribe.providers.networkMessage("Google Drive", e)}, will retry", e)
             settings.update { it.copy(lastResult = "Network error, will retry: ${e.message}") }
             ListenableWorker.Result.retry()
         } catch (e: Exception) {
@@ -199,6 +232,11 @@ class DriveBackup(private val context: Context, private val graph: AppGraph) {
         override suspend fun deletedHashes(): Set<String> = deletedPrefs().getStringSet("hashes", emptySet()).orEmpty()
         override suspend fun forgetDeleted(hashes: Set<String>) {
             deletedPrefs().edit().putStringSet("hashes", deletedHashes() - hashes).apply()
+        }
+        override suspend fun markBackedUp(sums: Map<String, String>) {
+            val now = System.currentTimeMillis()
+            val dao = graph.db.recordings()
+            graph.db.withTransaction { sums.forEach { (hash, sum) -> dao.setBackedUp(hash, sum, now) } }
         }
         override fun openAudio(r: RecordingEntity): UploadContent.Stream? {
             val uri = r.uri.takeIf { it.isNotBlank() }?.let(Uri::parse) ?: return null
@@ -286,6 +324,11 @@ class DriveBackupWorker(ctx: Context, params: WorkerParameters) : CoroutineWorke
         val from = if (inputData.getString(KEY_MODE) == MODE_RESTORE) {
             BackupInfo(inputData.getString(KEY_FOLDER) ?: return Result.failure(), "", inputData.getString(KEY_NAME).orEmpty(), null, null, null)
         } else null
-        return drive.run(restoreFrom = from, downloadAudio = inputData.getBoolean(KEY_AUDIO, false))
+        return try {
+            drive.run(restoreFrom = from, downloadAudio = inputData.getBoolean(KEY_AUDIO, false))
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            Logx.w("DriveBackup", "stopped by Android (${app.callscribe.pipeline.workStopReason(stopReason)}), it runs again later")
+            throw e
+        }
     }
 }

@@ -71,6 +71,10 @@ data class RecordingEntity(
     val textDeletedAt: Long? = null,
     /** User flag: retention never touches this call (audio or text). */
     val keepForever: Boolean = false,
+    /** Checksum of this call's copy as last uploaded to Google Drive (see BackupFormat.isBackedUp); null = never. */
+    val backupSum: String? = null,
+    /** When that copy was confirmed on Drive. */
+    val backedUpAt: Long? = null,
     val updatedAt: Long = System.currentTimeMillis(),
 ) {
     val totalCostUsd: Double get() = (transcriptionCostUsd ?: 0.0) + (analysisCostUsd ?: 0.0)

@@ -56,6 +56,19 @@ fun BackupScreen(graph: AppGraph, onBack: () -> Unit, onPolicies: () -> Unit) {
 
         val running by drive.running.collectAsStateWithLifecycle()
         Text(if (running) "Backing up to Google Drive\u2026" else statusLine(st), style = MaterialTheme.typography.bodyMedium)
+        // Calls changed since their last upload (no network: compares each call with the checksum of its Drive copy).
+        val waiting by androidx.compose.runtime.produceState<Int?>(null, running, st.lastAttemptMs) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                graph.db.recordings().all().count { !app.callscribe.backup.BackupFormat.isBackedUp(it) }
+            }
+        }
+        waiting?.let { n ->
+            Text(
+                if (n == 0) "All calls are backed up." else "$n ${if (n == 1) "call waits" else "calls wait"} for the next backup " +
+                    "(a call goes up about 10 minutes after it's processed, and everything once a day).",
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { drive.backupNow() }) { Text("Back up now") }
             OutlinedButton(onClick = { confirmRestore = true }) { Text("Restore…") }
@@ -65,7 +78,10 @@ fun BackupScreen(graph: AppGraph, onBack: () -> Unit, onPolicies: () -> Unit) {
         Section("When")
         SwitchRow("Only on Wi-Fi", st.wifiOnly) { v -> scope.launch { drive.settings.update { it.copy(wifiOnly = v) }; drive.reschedule() } }
         SwitchRow("Only while charging", st.chargingOnly) { v -> scope.launch { drive.settings.update { it.copy(chargingOnly = v) }; drive.reschedule() } }
-        Text("Runs once a day. Only new or changed calls and new recordings are uploaded.", style = MaterialTheme.typography.bodySmall)
+        Text(
+            "Runs about 10 minutes after a call is processed, and once a day. Only new or changed calls and new recordings are uploaded.",
+            style = MaterialTheme.typography.bodySmall,
+        )
         HorizontalDivider()
 
         Section("How long backups are kept")
@@ -152,9 +168,13 @@ fun BackupScreen(graph: AppGraph, onBack: () -> Unit, onPolicies: () -> Unit) {
     }
 }
 
+private fun fmt(ms: Long) = DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(ms))
+
 private fun statusLine(st: DriveBackupSettings): String = when {
     st.needsSignIn -> "⚠ Paused: Google needs you to sign in again. Turn backup off and on to reconnect."
-    st.lastSuccessMs > 0 -> "Last backup: ${DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(st.lastSuccessMs))}" +
+    st.lastSuccessMs > 0 -> "Last backup: ${fmt(st.lastSuccessMs)}" +
+        // A later run that had problems: say so instead of showing only the old date.
+        (if (st.lastAttemptMs > st.lastSuccessMs + 60_000) "\nLast try: ${fmt(st.lastAttemptMs)}" else "") +
         (st.lastResult.takeIf { it.isNotBlank() }?.let { "\n$it" } ?: "")
     st.lastResult.isNotBlank() -> st.lastResult
     else -> "No backup yet — the first one runs soon (or tap Back up now)."

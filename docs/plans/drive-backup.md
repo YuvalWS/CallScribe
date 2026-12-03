@@ -43,7 +43,18 @@ Small JSON uses multipart upload.
 - `DriveBackupWorker`, unique periodic work `drive-backup`, daily. Constraints: network **unmetered** (setting
   "Wi-Fi only", default on) or connected; optional **requires charging** (default off). Re-enqueued with
   `ExistingPeriodicWorkPolicy.UPDATE` whenever the settings change; cancelled when backup is turned off.
+  Also re-enqueued (UPDATE, keeps its timing) at every app start while backup is on: in Nov 2026 a phone went a
+  week with backup on and no daily job, and nothing in the log.
+- **Soon after a call**: when ProcessWorker finishes a call, `backupSoon()` queues one-time work `drive-backup-soon`
+  10 minutes later, with the same constraints. While one is waiting, more calls just join it; one that is running is
+  followed by a new run (`APPEND_OR_REPLACE`), since it may have read the calls before the change.
 - "Back up now" = one-time work with only a network constraint.
+- Every run logs its start, the result line, sign-in pauses, network errors, and Android stopping it (with the reason).
+- **Per-call mark**: `recordings.backupSum` / `backedUpAt` (DB v8) hold the checksum of the copy on Drive, written
+  by the engine after an upload (or when it finds the Drive copy already current). `BackupFormat.isBackedUp(row)`
+  compares it with the row as it is now (full or metadata-only copy), so any later change shows "not on Drive yet"
+  without a query. Both fields are dropped from the uploaded JSON, so storing them never changes a checksum. The
+  call screen shows the mark; the backup screen counts calls waiting.
 - Status (last success time, last result line, counts) stored in a separate DataStore (`drive_backup`), shown in
   Settings → Google Drive backup.
 

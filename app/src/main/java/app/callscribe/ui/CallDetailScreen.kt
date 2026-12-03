@@ -134,6 +134,7 @@ fun CallDetailScreen(graph: AppGraph, id: Long, onBack: () -> Unit, onSetup: () 
         ) {
             Text("${Fmt.time(rec.callTimeSec)} · ${Fmt.duration(rec.durationMs)} · ${rec.samsungLabel ?: Fmt.label(rec.labelKind)}")
             Text(rec.displayName, style = MaterialTheme.typography.bodySmall)
+            BackupMark(graph, rec)
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 IconButton(
                     onClick = { toggleKeep(scope, graph, rec) { pendingKeep = it } },
@@ -321,6 +322,21 @@ private suspend fun setCallerPolicy(graph: AppGraph, counterparty: String, own: 
             )
         )
     }
+}
+
+/** "Backed up to Google Drive · date", or that it waits for the next backup. Nothing when backup is off. */
+@Composable
+private fun BackupMark(graph: AppGraph, rec: RecordingEntity) {
+    val backup by graph.drive.settings.flow.collectAsStateWithLifecycle(initialValue = null)
+    val b = backup ?: return
+    if (!b.enabled) return
+    val done = androidx.compose.runtime.remember(rec) { app.callscribe.backup.BackupFormat.isBackedUp(rec) }
+    Text(
+        if (done) "☁ Backed up to Google Drive" + (rec.backedUpAt?.let { " · " + Fmt.time(it / 1000) } ?: "")
+        else "☁ Not on Google Drive yet: goes up with the next backup" + if (b.wifiOnly) " (on Wi-Fi)" else "",
+        style = MaterialTheme.typography.bodySmall,
+        color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.tertiary,
+    )
 }
 
 /** Removes a call from CallScribe after its audio was trashed: stops any work on it and queues its Drive copies for removal. */

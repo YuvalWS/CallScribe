@@ -44,7 +44,17 @@ object BackupFormat {
     )
 
     /** Device-specific fields are blanked so the same call backs up identically from any phone. */
-    fun normalize(r: RecordingEntity) = r.copy(id = 0, mediaId = 0, uri = "", fileMissing = false, updatedAt = 0)
+    fun normalize(r: RecordingEntity) =
+        r.copy(id = 0, mediaId = 0, uri = "", fileMissing = false, updatedAt = 0, backupSum = null, backedUpAt = null)
+
+    /**
+     * True when this call, as it is now, is on Drive: the uploaded copy's checksum matches (either the full copy or the
+     * metadata-only one used past cloud text retention). No network — a later change to the call makes it false again.
+     */
+    fun isBackedUp(r: RecordingEntity): Boolean {
+        val sum = r.backupSum ?: return false
+        return sum == sum(encodeCall(r)) || sum == sum(encodeCall(withoutText(r)))
+    }
 
     /** The cloud copy when its text is past cloud retention: metadata only. */
     fun withoutText(r: RecordingEntity) = r.copy(

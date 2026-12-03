@@ -27,6 +27,8 @@ interface BackupSource {
     suspend fun deletedHashes(): Set<String> = emptySet()
     /** Called with the hashes whose Drive copies are gone, so they aren't tried again. */
     suspend fun forgetDeleted(hashes: Set<String>) {}
+    /** Calls now on Drive (content hash → checksum of the uploaded copy), for the per-call "backed up" mark. */
+    suspend fun markBackedUp(sums: Map<String, String>) {}
 }
 
 /** What a restore writes into the app. */
@@ -167,18 +169,26 @@ class DriveBackupEngine(
         val callFiles = api.list(f.calls).filter { it.appProperties[KIND] == BackupFormat.KIND_CALL }
             .groupBy { it.appProperties[HASH] }.mapValues { it.value.first() }
         val callsUploaded = AtomicInteger()
+        val onDrive = java.util.concurrent.ConcurrentHashMap<String, String>() // hash → sum, only where the row's mark changes
         val pendingCalls = rows.mapNotNull { r ->
             val copy = if (r.contentHash in cloudTextDue) BackupFormat.withoutText(r) else r
             val bytes = BackupFormat.encodeCall(copy)
+            val sum = BackupFormat.sum(bytes)
             val existing = callFiles[r.contentHash]
-            if (existing?.appProperties?.get(SUM) == BackupFormat.sum(bytes)) null else Triple(r, bytes, existing)
+            if (existing?.appProperties?.get(SUM) == sum) {
+                if (r.backupSum != sum) onDrive[r.contentHash] = sum
+                null
+            } else Triple(r, bytes, existing)
         }
         var incomplete = inParallel(pendingCalls, CALL_PARALLELISM, outOfTime) { (r, bytes, existing) ->
-            val props = mapOf(KIND to BackupFormat.KIND_CALL, HASH to r.contentHash, SUM to BackupFormat.sum(bytes))
+            val sum = BackupFormat.sum(bytes)
+            val props = mapOf(KIND to BackupFormat.KIND_CALL, HASH to r.contentHash, SUM to sum)
             if (attempt { api.upload(f.calls, BackupFormat.callFileName(r, zone), props, UploadContent.Bytes(bytes), existing?.id) }) {
                 callsUploaded.incrementAndGet()
+                onDrive[r.contentHash] = sum
             }
         }
+        if (onDrive.isNotEmpty()) source.markBackedUp(onDrive.toMap())
         // Recordings on Drive, by content hash.
         val audioFiles = api.list(f.audio).filter { it.appProperties[KIND] == BackupFormat.KIND_RECORDING }
             .groupBy { it.appProperties[HASH] }.toMutableMap()
