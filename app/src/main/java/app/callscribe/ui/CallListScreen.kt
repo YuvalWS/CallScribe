@@ -5,6 +5,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -17,9 +18,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Report
 import androidx.compose.material.icons.filled.Search
@@ -66,7 +67,7 @@ import kotlinx.coroutines.launch
 private enum class Filter(val title: String, val test: (RecordingEntity) -> Boolean) {
     ALL("All", { true }),
     SPAM("Spam / fraud", { it.labelKind == LabelKind.SPAM || it.labelKind == LabelKind.FRAUD || it.verdict == "spam" }),
-    UNKNOWN("Unknown", { it.labelKind == LabelKind.UNKNOWN_NUMBER || it.labelKind == LabelKind.PRIVATE }),
+    UNKNOWN("Unknown", { it.labelKind == LabelKind.UNKNOWN_NUMBER || it.labelKind == LabelKind.PRIVATE || it.labelKind == LabelKind.CALLER_ID }),
     CONTACTS("Contacts", { it.labelKind == LabelKind.CONTACT }),
     TODO("Not transcribed", { it.transcriptText == null }),
 }
@@ -103,11 +104,20 @@ fun CallListScreen(graph: AppGraph, onOpen: (Long) -> Unit, onSettings: () -> Un
     var dateSel by rememberSaveable { mutableStateOf("") }
     var tag by rememberSaveable { mutableStateOf<Relationship?>(null) }
     val setup = rememberSetupStatus(graph)
-    // Selection mode (bulk processing): null = off.
+    // Selection mode (bulk processing or deleting): null = off.
     var selected by remember { mutableStateOf<Set<Long>?>(null) }
     var confirm by remember { mutableStateOf<List<RecordingEntity>?>(null) }
-    var pendingKeep by remember { mutableStateOf<PendingRetentionChange?>(null) }
     BackHandler(enabled = selected != null) { selected = null }
+    var askDelete by remember { mutableStateOf<List<RecordingEntity>?>(null) }
+    var trashing by remember { mutableStateOf<List<RecordingEntity>?>(null) }
+    // One Android confirmation moves all the selected recordings to the trash; only then are the calls removed.
+    val trash = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult(),
+    ) { res ->
+        val list = trashing ?: return@rememberLauncherForActivityResult
+        trashing = null
+        if (res.resultCode == android.app.Activity.RESULT_OK) scope.launch { list.forEach { removeCall(ctx, graph, it) }; selected = null }
+    }
     var shownIds by remember { mutableStateOf<List<Long>>(emptyList()) }
 
     Scaffold(topBar = {
@@ -115,7 +125,6 @@ fun CallListScreen(graph: AppGraph, onOpen: (Long) -> Unit, onSettings: () -> Un
         if (sel == null) TopAppBar(
             title = { Text("CallScribe") },
             actions = {
-                IconButton(onClick = { selected = emptySet() }) { Icon(Icons.Default.Checklist, "Select calls") }
                 IconButton(onClick = { WorkScheduler.scanNow(ctx) }) { Icon(Icons.Default.Refresh, "Rescan") }
                 IconButton(onClick = onSettings) { Icon(Icons.Default.Settings, "Settings") }
             },
@@ -128,6 +137,9 @@ fun CallListScreen(graph: AppGraph, onOpen: (Long) -> Unit, onSettings: () -> Un
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(allOn, onCheckedChange = { selected = if (allOn) sel - shownIds.toSet() else sel + shownIds })
                     Text("All", style = MaterialTheme.typography.labelLarge)
+                }
+                IconButton(enabled = sel.isNotEmpty(), onClick = { askDelete = rows.orEmpty().filter { it.id in sel } }) {
+                    Icon(Icons.Default.Delete, "Delete selected calls")
                 }
                 TextButton(enabled = sel.isNotEmpty(), onClick = {
                     val ready = settings?.let { graph.providers.transcriber(it)?.isConfigured() } == true
@@ -143,7 +155,12 @@ fun CallListScreen(graph: AppGraph, onOpen: (Long) -> Unit, onSettings: () -> Un
                 value = query, onValueChange = { query = it }, singleLine = true,
                 placeholder = { Text("Search calls", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 leadingIcon = { Icon(Icons.Default.Search, null) },
-                trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Default.Clear, "Clear search") } },
+                trailingIcon = {
+                    Row {
+                        if (query.isNotEmpty()) IconButton(onClick = { query = "" }) { Icon(Icons.Default.Clear, "Clear search") }
+                        DateFilterChip(dateSel, iconOnly = true) { dateSel = it }
+                    }
+                },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
             )
             val dateRange = remember(dateSel) { DateSelection.resolve(dateSel, java.time.LocalDate.now()) }
@@ -173,10 +190,10 @@ fun CallListScreen(graph: AppGraph, onOpen: (Long) -> Unit, onSettings: () -> Un
                 Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (dateSel.isNotEmpty()) DateFilterChip(dateSel) { dateSel = it } // the chosen range, first, with ✕
                 Filter.entries.forEach { f ->
                     FilterChip(selected = filter == f, onClick = { filter = f }, label = { Text(f.title) })
                 }
-                DateFilterChip(dateSel) { dateSel = it }
                 // Tags share the same row: one line of filters instead of two.
                 Relationship.entries.forEach { t ->
                     FilterChip(selected = tag == t, onClick = { tag = if (tag == t) null else t }, label = { Text(t.en) })
@@ -184,7 +201,7 @@ fun CallListScreen(graph: AppGraph, onOpen: (Long) -> Unit, onSettings: () -> Un
             }
             BulkBanner(graph, all)
             if (selected != null) Text(
-                "Tap calls to select them, or use All to select every call matching the search and filters.",
+                "Tap more calls to add them, or All for every call matching the search and filters.",
                 style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
             if (rows == null) return@Column
@@ -208,7 +225,6 @@ fun CallListScreen(graph: AppGraph, onOpen: (Long) -> Unit, onSettings: () -> Un
                         selected = sel?.contains(r.id),
                         onClick = { if (sel != null) selected = if (r.id in sel) sel - r.id else sel + r.id else onOpen(r.id) },
                         onLongClick = { selected = (sel ?: emptySet()) + r.id },
-                        onToggleKeep = { toggleKeep(scope, graph, r) { pendingKeep = it } },
                         onProcess = { if (ready) scope.launch { processNow(ctx, graph, r) } else onSetup() },
                     )
                     HorizontalDivider()
@@ -216,7 +232,40 @@ fun CallListScreen(graph: AppGraph, onOpen: (Long) -> Unit, onSettings: () -> Un
             }
         }
     }
-    pendingKeep?.let { RetentionWarningDialog(it, onDismiss = { pendingKeep = null }) }
+    askDelete?.let { list ->
+        val kept = list.count { it.keepForever }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { askDelete = null },
+            title = { Text(if (list.size == 1) "Delete this call?" else "Delete ${list.size} calls?") },
+            text = {
+                Text(
+                    "The recordings move to the phone's trash (you can restore them from there for 30 days). Their transcripts " +
+                        "and summaries are deleted from CallScribe, and their Google Drive backup copies at the next backup." +
+                        when (kept) { 0 -> ""; 1 -> " One of them is marked Keep forever."; else -> " $kept of them are marked Keep forever." },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    askDelete = null
+                    val withAudio = list.filter { !it.fileMissing && it.uri.isNotBlank() }
+                    if (withAudio.isEmpty()) {
+                        scope.launch { list.forEach { removeCall(ctx, graph, it) }; selected = null }
+                    } else runCatching {
+                        val pi = android.provider.MediaStore.createTrashRequest(
+                            ctx.contentResolver, withAudio.map { android.net.Uri.parse(it.uri) }, true,
+                        )
+                        trashing = list
+                        trash.launch(androidx.activity.result.IntentSenderRequest.Builder(pi.intentSender).build())
+                    }.onFailure {
+                        trashing = null
+                        app.callscribe.Logx.w("CallList", "bulk delete", it)
+                        android.widget.Toast.makeText(ctx, "Couldn't delete: ${it.message}", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { askDelete = null }) { Text("Cancel") } },
+        )
+    }
     confirm?.let { rowsToProcess ->
         BulkConfirmDialog(graph, rowsToProcess, onDismiss = { confirm = null }, onStarted = { confirm = null; selected = null })
     }
@@ -229,7 +278,7 @@ fun CallListScreen(graph: AppGraph, onOpen: (Long) -> Unit, onSettings: () -> Un
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CallRow(
-    r: RecordingEntity, selected: Boolean?, onClick: () -> Unit, onLongClick: () -> Unit, onToggleKeep: () -> Unit, onProcess: () -> Unit,
+    r: RecordingEntity, selected: Boolean?, onClick: () -> Unit, onLongClick: () -> Unit, onProcess: () -> Unit,
 ) {
     val busy = r.status in setOf(Status.QUEUED, Status.TRANSCRIBING, Status.ANALYZING)
     val flagged = r.verdict == "spam" || (r.verdict == null && (r.labelKind == LabelKind.SPAM || r.labelKind == LabelKind.FRAUD))
@@ -242,6 +291,7 @@ private fun CallRow(
                 if (flagged) Icon(
                     Icons.Default.Report, "Spam", Modifier.size(18.dp), tint = MaterialTheme.colorScheme.error,
                 )
+                if (r.keepForever) Icon(Icons.Default.Bookmark, "Kept forever", Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
                 Text(
                     Fmt.title(r), style = MaterialTheme.typography.titleMedium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
@@ -260,19 +310,23 @@ private fun CallRow(
                 }
             }
             val line = r.callerIntent ?: r.summary ?: r.transcriptText
-            if (line != null) Text(line, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+            // Left-aligned like the rest of the row, also when the text is Hebrew.
+            // One line: a line break would cut the preview short.
+            if (line != null) Text(
+                line.replace(Regex("""\s+"""), " ").trim(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyMedium,
+            )
         }
         if (selected != null) return@Row // row actions are hidden while selecting
-        IconButton(onClick = onToggleKeep, modifier = Modifier.semantics { contentDescription = if (r.keepForever) "Kept forever" else "Keep forever" }) {
-            Icon(if (r.keepForever) Icons.Default.Bookmark else Icons.Default.BookmarkBorder, null,
-                tint = if (r.keepForever) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        when {
-            busy -> CircularProgressIndicator(Modifier.padding(12.dp).size(24.dp), strokeWidth = 2.dp)
-            r.transcriptText == null && !r.fileMissing ->
-                IconButton(onClick = onProcess, modifier = Modifier.semantics { contentDescription = "Transcribe ${Fmt.title(r)}" }) {
-                    Icon(Icons.Default.Subtitles, null)
-                }
+        // One fixed-width slot, so the times line up whether or not a row has an action.
+        Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+            when {
+                busy -> CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                r.transcriptText == null && !r.fileMissing ->
+                    IconButton(onClick = onProcess, modifier = Modifier.semantics { contentDescription = "Transcribe ${Fmt.title(r)}" }) {
+                        Icon(Icons.Default.Subtitles, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+            }
         }
     }
 }

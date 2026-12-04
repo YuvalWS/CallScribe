@@ -134,6 +134,7 @@ fun PoliciesScreen(graph: AppGraph, onBack: () -> Unit, onRetention: () -> Unit)
     val askContacts = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         hasContacts = granted
         if (granted) scope.launch { groupChoices = graph.contactGroups.titles() }
+        if (granted) app.callscribe.detect.WorkScheduler.scanNow(ctx) // re-checks named calls against the contacts
     }
     val groupPolicies = policies.filter { it.target == PolicyTarget.CONTACT_GROUP }.sortedWith(compareBy({ it.priority }, { it.id }))
     fun move(from: Int, to: Int) {

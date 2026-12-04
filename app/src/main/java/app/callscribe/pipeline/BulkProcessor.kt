@@ -280,8 +280,7 @@ class BulkProcessor(private val context: Context, private val graph: AppGraph) {
         if (context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val p = BulkProgress.of(r, graph.db.recordings().all())
         val nm = NotificationManagerCompat.from(context)
-        context.getSystemService(NotificationManager::class.java)
-            .createNotificationChannel(NotificationChannel(CHANNEL, "Bulk processing", NotificationManager.IMPORTANCE_LOW))
+        NoteChannel.BULK.create(context)
         val open = PendingIntent.getActivity(
             context, NOTE_ID, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,

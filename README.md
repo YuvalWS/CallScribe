@@ -19,11 +19,19 @@ you configure it.
   (English or Hebrew, e.g. "משפחה").
 - **Transcribe** button on every row and on the call page; **Analyze** for the AI summary.
 - **Delete a call**: the trash button on a call moves its recording to the phone's trash (restorable for 30 days) and
-  removes its transcript, summary and Google Drive copy, after you confirm.
+  removes its transcript, summary and Google Drive copy, after you confirm. To delete many calls, select them
+  (below) and tap the trash button: one confirmation for all of them.
+- **Share** a call's summary, full transcript (with speakers) or both as text, from the share button on the call page.
+  Summary and transcript text can also be selected and copied.
+- **Contacts vs caller ID**: Samsung writes caller-ID names (businesses, tagged numbers) into recordings like contact
+  names. With the optional contacts permission CallScribe checks each name against your contacts; names that aren't
+  contacts show as *Caller ID (not in contacts)* and follow the *Unknown numbers* policy.
+- **Notifications**: Settings → Notifications shows each kind (call results, spam calls, problems & reminders,
+  progress) as Android has it set, and opens Android's page to change it.
 - Calls shorter than 5 seconds are skipped by automatic and bulk processing (you can still transcribe them by hand);
   speaker separation is skipped on calls under 20 seconds, where it can't work.
-- **Bulk processing**: tap the select button (or long-press a call), tick calls or *All* (everything matching the
-  search and filters) and tap *Process*. You see the number of calls, audio minutes, an estimated cost and time
+- **Bulk processing**: long-press a call to start selecting, tick more calls or *All* (everything matching the
+  search and filters) and tap *Process* (or the trash button to delete them). You see the number of calls, audio minutes, an estimated cost and time
   first (from your own past costs when there are enough); the run stops by itself at twice the estimate and can be
   cancelled from the notification. Setup also offers to process existing calls (none / last 30 days / all).
 - **Policies** per caller type (contacts, unknown, private, spam or fraud), contact group and contact:

@@ -275,7 +275,9 @@ class MigrationTest {
     }
 
     @Test fun everyMigratedCallerTypeIsAKnownEnumValue() {
-        val rows = migrate(*LabelKind.entries.map { "('${it.name}', '', '', 1, 1, -1, -1)" }.toTypedArray())
+        // The kinds a v2 policy could hold (CALLER_ID came later and was never stored in a policy).
+        val old = LabelKind.entries - LabelKind.CALLER_ID
+        val rows = migrate(*old.map { "('${it.name}', '', '', 1, 1, -1, -1)" }.toTypedArray())
         val names = CallerType.entries.map { it.name }.toSet()
         rows.forEach { assertTrue(it, it.substringBefore('|') in names) }
     }

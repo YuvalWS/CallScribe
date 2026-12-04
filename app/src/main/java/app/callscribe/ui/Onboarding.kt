@@ -114,6 +114,7 @@ fun rememberSetupStatus(graph: AppGraph, refreshKey: Any? = null): SetupStatus? 
             transcriberConfigured = graph.providers.transcriber(s)?.isConfigured() == true,
             analyzerConfigured = graph.providers.analyzer(s)?.isConfigured() == true,
             driveBackupOn = drive?.let { it.enabled && !it.needsSignIn } == true,
+            contactsGranted = granted(ctx, Manifest.permission.READ_CONTACTS),
         )
     }
 }
@@ -287,11 +288,16 @@ private fun PermissionsStep(st: SetupStatus) {
     }
     Body("CallScribe reads the recordings your phone saves in Recordings/Call. It needs access to audio files for that — it can't work without it.")
     Body("Notifications (optional) tell you when a call has been transcribed and whether it looked like spam.")
+    Body(
+        "Contacts (optional): Samsung writes caller-ID names (businesses, tagged numbers) into recordings just like " +
+            "contact names. Contacts access tells them apart, and lets policies use your contact groups. Contacts never leave the phone."
+    )
     StatusLine(st.audioGranted, "Audio files: allowed", "Audio files: not allowed yet")
     StatusLine(st.notificationsGranted, "Notifications: allowed", "Notifications: off")
-    if (!st.audioGranted || !st.notificationsGranted) {
+    StatusLine(st.contactsGranted, "Contacts: allowed", "Contacts: not allowed (optional)")
+    if (!st.audioGranted || !st.notificationsGranted || (!st.contactsGranted && !asked)) {
         Button(onClick = {
-            launcher.launch(arrayOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.POST_NOTIFICATIONS))
+            launcher.launch(arrayOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.POST_NOTIFICATIONS, Manifest.permission.READ_CONTACTS))
         }) { Text("Allow access") }
     }
     // After a denial Android may stop asking; then only the settings page can grant it.
@@ -522,6 +528,7 @@ private fun DoneStep(st: SetupStatus) {
     HorizontalDivider()
     StatusLine(st.audioGranted, "Access to recordings", "No access to recordings")
     StatusLine(st.notificationsGranted, "Notifications on", "Notifications off")
+    StatusLine(st.contactsGranted, "Contacts: tells contacts from caller-ID names", "No contacts access (optional)")
     StatusLine(st.recordingCount > 0, "${st.recordingCount} recordings found", "No recordings found yet")
     StatusLine(st.batteryUnrestricted, "Runs in the background", "May be put to sleep by the battery saver")
     StatusLine(st.transcriberConfigured, "Transcription set up", "Transcription not set up")

@@ -19,6 +19,13 @@ Caller types are a simplification of Samsung's labels for policies (the call lis
 - Samsung **spam** and **fraud** are one caller type, *Spam or fraud*.
 - Samsung's **other labels** (telemarketing, robocall, survey, business) have no caller type of their own; those
   calls are numbers that aren't in contacts, so they follow *Unknown numbers*.
+- **Caller-ID names**: Samsung puts the name its caller ID shows (a business, a tagged number) into the file name
+  just like a contact's name. With the contacts permission every scan checks named calls against the phone's
+  contacts (`detect/CallerNames.kt`: letters and digits only, case ignored); a name that isn't a contact becomes
+  `LabelKind.CALLER_ID` ("Caller ID (not in contacts)", in the Unknown filter) and follows *Unknown numbers*; it
+  turns back into a contact once saved. An older call is left as it was when the new kind would make a policy
+  delete its text or audio (phone or Drive): a correction never deletes anything. The log counts the changes and
+  which contact accounts the matched names come from (no names), to show if a phone keeps caller-ID names as contacts.
 
 Every policy has the same fields:
 
@@ -57,8 +64,8 @@ current effective policy when you create a more specific one, so you start from 
   the model, DB and resolver, but the editor hides the tag section.
 
 ### Contacts permission
-Reading groups needs `READ_CONTACTS` (everything stays on the phone). It is asked only when the user adds the
-first group policy. Without it, group policies are shown with a note and don't apply; everything else works as
+Reading groups needs `READ_CONTACTS` (everything stays on the phone). It is asked (optional) during onboarding
+for telling contacts from caller-ID names, and again when the user adds the first group policy. Without it, group policies are shown with a note and don't apply; everything else works as
 before (adding a single contact keeps using the permission-free picker).
 
 ## Cloud retention

@@ -91,8 +91,11 @@ private fun AppNav(graph: app.callscribe.AppGraph, openId: Long, openRetention: 
                 onRules = { nav.navigate("policies") }, onRetention = { nav.navigate("retention") },
                 onRunSetup = { nav.navigate("setup?start=${SetupStep.WELCOME.name}") },
                 onBackup = { nav.navigate("backup") }, onLog = { nav.navigate("log") },
+                onNotifications = { nav.navigate("notifications") }, onAdvanced = { nav.navigate("advanced") },
             )
         }
+        composable("advanced") { AdvancedSettingsScreen(graph, onBack = { nav.popBackStack() }) }
+        composable("notifications") { NotificationsScreen(onBack = { nav.popBackStack() }) }
         composable("log") { LogScreen(onBack = { nav.popBackStack() }) }
         composable("setup?start={start}", arguments = listOf(navArgument("start") { type = NavType.StringType; defaultValue = SetupStep.WELCOME.name })) { e ->
             val start = SetupStep.valueOf(e.arguments?.getString("start") ?: SetupStep.WELCOME.name)

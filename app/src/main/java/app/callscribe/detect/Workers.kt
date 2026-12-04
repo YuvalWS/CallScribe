@@ -112,8 +112,9 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
 
             graph.db.policies().ensureGroupDefaults()
             val policies = graph.db.policies().all()
-            val groups = if (result.newRows.isEmpty()) ContactGroupIndex.EMPTY else graph.contactGroups.index()
-            for (row in result.newRows) {
+            val newRows = checkNames(graph, result.newRows, policies)
+            val groups = if (newRows.isEmpty()) ContactGroupIndex.EMPTY else graph.contactGroups.index()
+            for (row in newRows) {
                 if (row.dateAddedSec < settings.autoProcessFromSec) { Logx.d(TAG, "call ${row.id}: older than automatic start, left alone"); continue }
                 handleNew(row, policies, groups, settings)
             }
@@ -124,6 +125,47 @@ class ScanWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, 
         } finally {
             if (inputData.getBoolean(KEY_FROM_TRIGGER, false)) WorkScheduler.armTrigger(applicationContext)
         }
+    }
+
+    /**
+     * Checks named calls against the phone's contacts (see [CallerNames]) and stores the corrected kinds. A call
+     * recorded earlier is left as it is when its new kind would put it under a policy that deletes it (its text or
+     * audio, on the phone or on Drive) — a correction must never delete anything. Returns [newRows], corrected.
+     */
+    private suspend fun checkNames(
+        graph: app.callscribe.AppGraph, newRows: List<RecordingEntity>, policies: List<app.callscribe.data.PolicyEntity>,
+    ): List<RecordingEntity> {
+        val names = graph.contactGroups.names() ?: return newRows
+        val dao = graph.db.recordings()
+        val rows = dao.all()
+        val changes = CallerNames.changes(rows, names.keys)
+        if (changes.isEmpty()) return newRows
+        val newIds = newRows.map { it.id }.toSet()
+        val groups = graph.contactGroups.index()
+        val now = System.currentTimeMillis() / 1000
+        fun due(list: List<RecordingEntity>): Set<Long> {
+            val p = app.callscribe.rules.Retention.plan(list, policies, now, groups = groups)
+            return (p.deleteText + p.trashAudio + p.cloudAudio + p.cloudText).map { it.id }.toSet()
+        }
+        val before = due(rows)
+        val after = due(rows.map { r -> changes[r.id]?.let { r.copy(labelKind = it) } ?: r })
+        val kept = after.filter { it !in before && it !in newIds && it in changes }.toSet()
+        val applied = changes.filterKeys { it !in kept }
+        for ((id, kind) in applied) dao.setLabelKind(id, kind.name)
+        if (applied.isNotEmpty()) { // (calls kept as they were come back every scan: not logged again)
+            // Which accounts the names called contacts come from (no names): shows if a phone keeps caller-ID names as contacts.
+            val accounts = rows.filter { (applied[it.id] ?: it.labelKind) == app.callscribe.data.LabelKind.CONTACT }
+                .flatMap { r -> names.accountsByKey[CallerNames.key(r.counterparty.orEmpty())].orEmpty() }
+                .groupingBy { it }.eachCount()
+            Logx.i(
+                TAG,
+                "contacts check: ${applied.count { it.value == app.callscribe.data.LabelKind.CALLER_ID }} calls are caller-ID names, " +
+                    "${applied.count { it.value == app.callscribe.data.LabelKind.CONTACT }} are contacts again" +
+                    (if (kept.isNotEmpty()) "; ${kept.size} older calls left as contacts so their policy doesn't delete them" else "") +
+                    "; contact calls by account: $accounts",
+            )
+        }
+        return newRows.map { r -> applied[r.id]?.let { r.copy(labelKind = it) } ?: r }
     }
 
     private suspend fun handleNew(

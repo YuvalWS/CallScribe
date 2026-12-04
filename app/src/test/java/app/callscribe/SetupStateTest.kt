@@ -86,8 +86,15 @@ class SetupStateTest {
 class RecommendationsTest {
     private val base = app.callscribe.ui.SetupStatus(
         audioGranted = true, notificationsGranted = true, recordingCount = 3, batteryUnrestricted = true,
-        transcriberConfigured = true, analyzerConfigured = true,
+        transcriberConfigured = true, analyzerConfigured = true, contactsGranted = true,
     )
+    @org.junit.Test fun contactsAreOptionalButRecommended() {
+        val noContacts = base.copy(contactsGranted = false)
+        org.junit.Assert.assertEquals(listOf(app.callscribe.ui.Recommendation.CONTACTS), noContacts.recommendations())
+        org.junit.Assert.assertTrue(noContacts.isDone(app.callscribe.ui.SetupStep.PERMISSIONS))
+        org.junit.Assert.assertTrue(noContacts.missingRequired().isEmpty())
+    }
+
     @org.junit.Test fun skippedBatteryStepStaysRecommended() {
         org.junit.Assert.assertEquals(emptyList<app.callscribe.ui.Recommendation>(), base.recommendations())
         org.junit.Assert.assertEquals(

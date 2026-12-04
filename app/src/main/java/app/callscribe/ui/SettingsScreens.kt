@@ -82,7 +82,8 @@ internal fun Section(title: String) = Text(title, style = MaterialTheme.typograp
 @Composable
 fun SettingsScreen(
     graph: AppGraph, onBack: () -> Unit, onProviders: () -> Unit, onRules: () -> Unit, onRetention: () -> Unit,
-    onRunSetup: () -> Unit, onBackup: () -> Unit, onLog: () -> Unit,
+    onRunSetup: () -> Unit, onBackup: () -> Unit, onLog: () -> Unit, onNotifications: () -> Unit,
+    onAdvanced: () -> Unit,
 ) {
     val s by graph.settings.flow.collectAsStateWithLifecycle(initialValue = null)
     val scope = rememberCoroutineScope()
@@ -98,42 +99,9 @@ fun SettingsScreen(
         NavRow("Processing & retention policies", "Per caller type or contact: transcribe, summarize, how long to keep", onRules)
         NavRow("Retention review", "Recordings past their retention period", onRetention)
         NavRow("Google Drive backup", "Transcripts, policies and optionally recordings in your own Drive", onBackup)
+        NavRow("Notifications", "Call results, spam calls, problems: what alerts you and how", onNotifications)
+        NavRow("Advanced", "Recordings folder, export to your own server (webhook)", onAdvanced)
         NavRow("Run setup again", "Permissions, call recording, background, providers and starting policy", onRunSetup)
-        HorizontalDivider()
-
-        Section("Recordings folder")
-        var prefixes by remember { mutableStateOf(st.pathPrefixes.joinToString(", ")) }
-        OutlinedTextField(prefixes, { prefixes = it }, label = { Text("Folders (comma separated)") }, modifier = Modifier.fillMaxWidth())
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = {
-                scope.launch {
-                    graph.settings.update { it.copy(pathPrefixes = prefixes.split(',').map { p -> p.trim() }.filter { p -> p.isNotEmpty() }) }
-                    WorkScheduler.scanNow(ctx)
-                }
-            }) { Text("Save & rescan") }
-            OutlinedButton(onClick = { scope.launch { graph.db.recordings().deleteMissing() } }) { Text("Remove entries without audio") }
-        }
-        HorizontalDivider()
-
-        Section("Export (webhook)")
-        Text("Optional: also upload recordings to your own server, e.g. a Home Assistant webhook.", style = MaterialTheme.typography.bodySmall)
-        var url by remember { mutableStateOf(st.webhookUrl) }
-        var token by remember { mutableStateOf("") }
-        OutlinedTextField(url, { url = it }, label = { Text("Webhook URL") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-        OutlinedTextField(
-            token, { token = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
-            label = { Text("Bearer token (optional)") },
-            placeholder = { Text(graph.secrets.masked(SecretStore.Key.WEBHOOK_TOKEN) ?: "") },
-            visualTransformation = PasswordVisualTransformation(),
-        )
-        SwitchRow("Export automatically processed calls", st.autoExport) { v -> scope.launch { graph.settings.update { it.copy(autoExport = v) } } }
-        Button(onClick = {
-            scope.launch {
-                graph.settings.update { it.copy(webhookUrl = url.trim()) }
-                if (token.isNotBlank()) graph.secrets.set(SecretStore.Key.WEBHOOK_TOKEN, token)
-                token = ""
-            }
-        }) { Text("Save") }
         HorizontalDivider()
 
         Section("Background")
@@ -169,6 +137,50 @@ fun SettingsScreen(
     }
 }
 
+/** Settings few people need: where recordings are, and the webhook export. */
+@Composable
+fun AdvancedSettingsScreen(graph: AppGraph, onBack: () -> Unit) {
+    val s by graph.settings.flow.collectAsStateWithLifecycle(initialValue = null)
+    val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    Page("Advanced", onBack) {
+        val st = s ?: return@Page
+        Section("Recordings folder")
+        var prefixes by remember { mutableStateOf(st.pathPrefixes.joinToString(", ")) }
+        OutlinedTextField(prefixes, { prefixes = it }, label = { Text("Folders (comma separated)") }, modifier = Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = {
+                scope.launch {
+                    graph.settings.update { it.copy(pathPrefixes = prefixes.split(',').map { p -> p.trim() }.filter { p -> p.isNotEmpty() }) }
+                    WorkScheduler.scanNow(ctx)
+                }
+            }) { Text("Save & rescan") }
+            OutlinedButton(onClick = { scope.launch { graph.db.recordings().deleteMissing() } }) { Text("Remove entries without audio") }
+        }
+        HorizontalDivider()
+
+        Section("Export (webhook)")
+        Text("Optional: also upload recordings to your own server, e.g. a Home Assistant webhook.", style = MaterialTheme.typography.bodySmall)
+        var url by remember { mutableStateOf(st.webhookUrl) }
+        var token by remember { mutableStateOf("") }
+        OutlinedTextField(url, { url = it }, label = { Text("Webhook URL") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+        OutlinedTextField(
+            token, { token = it }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            label = { Text("Bearer token (optional)") },
+            placeholder = { Text(graph.secrets.masked(SecretStore.Key.WEBHOOK_TOKEN) ?: "") },
+            visualTransformation = PasswordVisualTransformation(),
+        )
+        SwitchRow("Export automatically processed calls", st.autoExport) { v -> scope.launch { graph.settings.update { it.copy(autoExport = v) } } }
+        Button(onClick = {
+            scope.launch {
+                graph.settings.update { it.copy(webhookUrl = url.trim()) }
+                if (token.isNotBlank()) graph.secrets.set(SecretStore.Key.WEBHOOK_TOKEN, token)
+                token = ""
+            }
+        }) { Text("Save") }
+    }
+}
+
 /** Recommendations the user closed with ✕: never shown again. */
 object RecommendationPrefs {
     private fun prefs(ctx: android.content.Context) = ctx.getSharedPreferences("recommendations", android.content.Context.MODE_PRIVATE)
@@ -182,6 +194,8 @@ object RecommendationPrefs {
 @Composable
 private fun Recommendations(items: List<Recommendation>, onDismiss: (Recommendation) -> Unit) {
     val ctx = LocalContext.current
+    // A granted contacts permission re-checks named calls at once (the scan does it).
+    val askContacts = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { if (it) WorkScheduler.scanNow(ctx) }
     androidx.compose.material3.Card(
         colors = androidx.compose.material3.CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
     ) {
@@ -197,9 +211,12 @@ private fun Recommendations(items: List<Recommendation>, onDismiss: (Recommendat
                     val intent = when (r) {
                         Recommendation.BATTERY -> Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", ctx.packageName, null))
                         Recommendation.NOTIFICATIONS -> Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, ctx.packageName)
+                        Recommendation.CONTACTS -> { askContacts.launch(android.Manifest.permission.READ_CONTACTS); return@OutlinedButton }
                     }
                     runCatching { ctx.startActivity(intent) }
-                }) { Text(if (r == Recommendation.BATTERY) "Open app info" else "Open notification settings") }
+                }) {
+                    Text(when (r) { Recommendation.BATTERY -> "Open app info"; Recommendation.NOTIFICATIONS -> "Open notification settings"; Recommendation.CONTACTS -> "Allow contacts" })
+                }
             }
         }
     }

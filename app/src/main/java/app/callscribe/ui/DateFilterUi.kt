@@ -29,16 +29,25 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import java.time.LocalDate
 
-/** "Date" filter chip with a preset menu and a custom-range dialog. [code] is a [DateSelection] string. */
+/**
+ * Date filter with a preset menu and a custom-range dialog. [code] is a [DateSelection] string.
+ * [iconOnly]: a calendar icon (inside the search bar); otherwise a chip showing the chosen range with ✕.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DateFilterChip(code: String, onChange: (String) -> Unit) {
+fun DateFilterChip(code: String, iconOnly: Boolean = false, onChange: (String) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var picker by remember { mutableStateOf(false) }
     val today = LocalDate.now()
     val active = code.isNotEmpty()
     Box {
-        FilterChip(
+        if (iconOnly) androidx.compose.material3.IconButton(onClick = { menu = true }) {
+            Icon(
+                Icons.Default.DateRange, if (active) "Date filter: ${DateSelection.label(code, today)}" else "Filter by date",
+                tint = if (active) androidx.compose.material3.MaterialTheme.colorScheme.primary
+                else androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else FilterChip(
             selected = active,
             onClick = { menu = true },
             label = { Text(if (active) DateSelection.label(code, today) else "Date") },

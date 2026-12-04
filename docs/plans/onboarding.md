@@ -13,7 +13,7 @@ is: one enum entry + one `when` branch (the compiler flags the missing branch) +
 | # | Step | Skippable | "Done" when (live, re-checked on resume) |
 |---|------|-----------|-------------------------------------------|
 | 1 | **Welcome** — what the app does + privacy promise: no servers, bring your own services, nothing uploaded until you set up a provider | yes (just "Start") | always |
-| 2 | **Permissions** — audio files (`READ_MEDIA_AUDIO`) + notifications (`POST_NOTIFICATIONS`). Explains why; one button asks for both. If the system won't ask again, an "Open app settings" button appears | **no** for audio (Next disabled until granted); notifications are optional | audio granted (notifications tracked separately) |
+| 2 | **Permissions** — audio files (`READ_MEDIA_AUDIO`) + notifications (`POST_NOTIFICATIONS`) + contacts (`READ_CONTACTS`, optional). Explains why; one button asks for all three. If the system won't ask again, an "Open app settings" button appears | **no** for audio (Next disabled until granted); notifications are optional | audio granted (notifications tracked separately) |
 | 3 | **Call recording** — "Phone → ⋮ → Settings → Record calls → Auto record calls", button opens the dialer's call settings (`TelecomManager.ACTION_SHOW_CALL_SETTINGS`), shows "N recordings found" (DB count after a scan; Rescan button) | yes | N > 0 |
 | 4 | **Background (Samsung)** — Battery → Background usage limits → Never sleeping apps; buttons open app info (Battery → Unrestricted) and the battery-optimization list | yes | `PowerManager.isIgnoringBatteryOptimizations` |
 | 5 | **Transcription** — the same RunPod section as the Providers screen (shared composable `TranscriptionProviderFields`): "Open RunPod API keys", the key field, and **Set up automatically**, which finds the account's ivrit.ai endpoint or creates one (`RunPodSetup`, see docs/plans/provider-setup.md); manual endpoint fields below, then Save / Test connection. The test result is a large green / red card scrolled into view; a failure adds a plain hint (wrong key, wrong endpoint, no internet, rate limit) and says the settings are saved and can be fixed later — a failed test never blocks Next | yes | transcriber `isConfigured()` |
@@ -33,8 +33,11 @@ Pure function `StartingPolicy.apply(choice, policies)` (unit-tested):
 - **Automatic**: `autoEnabled = true`; caller-type policies SPAM_FRAUD, UNKNOWN_NUMBER, PRIVATE → `transcribe = true`;
   CONTACT → `transcribe = false`. Contact and contact-group policies untouched.
 
-`READ_CONTACTS` (contact-group policies) is deliberately **not** an onboarding step: it is optional and asked
-in context, when the user adds the first contact-group policy on the Policies screen.
+`READ_CONTACTS` is optional and asked in the Permissions step (Dec 2026): Samsung writes caller-ID names
+(businesses, tagged numbers) into recording file names exactly like contact names, and only the contacts tell
+them apart (`detect/CallerNames.kt`, kind `CALLER_ID` → *Unknown numbers*). It also powers contact-group policies,
+where it is still asked in context too. Not granted → `Recommendation.CONTACTS` in Settings
+(`SetupStatus.contactsGranted`), a line on the Done step; it never blocks Next and isn't in the banner.
 - **Manual only**: `autoEnabled = false`; group policies untouched.
 - Only written when the user picks an option; skipping changes nothing. Preselection: `autoEnabled` false → Manual, else Automatic.
 

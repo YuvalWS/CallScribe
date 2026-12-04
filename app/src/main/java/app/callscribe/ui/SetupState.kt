@@ -31,6 +31,8 @@ data class SetupStatus(
     val analyzerConfigured: Boolean,
     /** Optional: Google Drive backup is on. */
     val driveBackupOn: Boolean = false,
+    /** Optional: contacts access — tells contacts apart from caller-ID names, and enables contact-group policies. */
+    val contactsGranted: Boolean = false,
 ) {
     fun isDone(step: SetupStep): Boolean = step.isDone(this)
 
@@ -51,6 +53,7 @@ data class SetupStatus(
     fun recommendations(): List<Recommendation> = buildList {
         if (!batteryUnrestricted) add(Recommendation.BATTERY)
         if (!notificationsGranted) add(Recommendation.NOTIFICATIONS)
+        if (!contactsGranted) add(Recommendation.CONTACTS)
     }
 
     /** Where "Finish setup" should open: the first step behind a missing required item. */
@@ -68,6 +71,11 @@ enum class Recommendation(val title: String, val detail: String) {
         "Samsung's battery saver can delay automatic transcription. Set Battery to Unrestricted in the app's info.",
     ),
     NOTIFICATIONS("Turn on notifications", "Get told when a call is transcribed and whether it looked like spam."),
+    CONTACTS(
+        "Allow access to contacts",
+        "Samsung puts caller-ID names (businesses, tagged numbers) into recordings just like contact names. With " +
+            "contacts access CallScribe tells them apart, so those calls follow your unknown-numbers policy. Contacts never leave the phone.",
+    ),
 }
 
 /** The two simple starting choices offered during onboarding, mapped onto the existing policies. */

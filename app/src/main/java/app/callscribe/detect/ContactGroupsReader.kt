@@ -9,6 +9,7 @@ import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.ContactsContract.Contacts
 import android.provider.ContactsContract.Data
 import android.provider.ContactsContract.Groups
+import android.provider.ContactsContract.RawContacts
 import app.callscribe.rules.ContactGroupIndex
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -40,6 +41,30 @@ class ContactGroupsReader(private val context: Context) {
     suspend fun index(): ContactGroupIndex = withContext(Dispatchers.IO) {
         if (!hasPermission()) return@withContext ContactGroupIndex.EMPTY
         runCatching { build() }.getOrElse { Logx.w(TAG, "index", it); ContactGroupIndex.EMPTY }
+    }
+
+    /**
+     * Every contact name on the phone as [CallerNames.key], with the account types it comes from (for the log only).
+     * Null without the permission, on an error, or when there are no contacts at all (rather than calling every
+     * named call a stranger).
+     */
+    suspend fun names(): ContactNames? = withContext(Dispatchers.IO) {
+        if (!hasPermission()) return@withContext null
+        runCatching {
+            val accounts = mutableMapOf<String, MutableSet<String>>()
+            context.contentResolver.query(
+                RawContacts.CONTENT_URI,
+                arrayOf(RawContacts.DISPLAY_NAME_PRIMARY, RawContacts.DISPLAY_NAME_ALTERNATIVE, RawContacts.ACCOUNT_TYPE),
+                "${RawContacts.DELETED} = 0", null, null,
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val account = c.getString(2) ?: "local"
+                    for (i in 0..1) c.getString(i)?.let(CallerNames::key)?.takeIf { it.isNotEmpty() }
+                        ?.let { accounts.getOrPut(it) { mutableSetOf() } += account }
+                }
+            }
+            accounts.takeIf { it.isNotEmpty() }?.let { ContactNames(it) }
+        }.getOrElse { Logx.w(TAG, "names", it); null }
     }
 
     private fun build(): ContactGroupIndex {
@@ -74,4 +99,9 @@ class ContactGroupsReader(private val context: Context) {
     }
 
     private companion object { const val TAG = "ContactGroups" }
+}
+
+/** Contact names as [CallerNames.key] → the account types holding a contact with that name. */
+class ContactNames(val accountsByKey: Map<String, Set<String>>) {
+    val keys: Set<String> get() = accountsByKey.keys
 }

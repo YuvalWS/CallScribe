@@ -18,6 +18,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.automirrored.outlined.Label as OutlinedLabel
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudQueue
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.material.icons.filled.PlayArrow
@@ -119,7 +126,10 @@ fun CallDetailScreen(graph: AppGraph, id: Long, onBack: () -> Unit, onSetup: () 
         TopAppBar(
             title = { Text(r?.let(Fmt::title) ?: "") },
             navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
-            actions = { IconButton(onClick = { askDelete = true }) { Icon(Icons.Default.Delete, "Delete call") } },
+            actions = {
+                r?.let { rec -> ShareMenu(rec) }
+                IconButton(onClick = { askDelete = true }) { Icon(Icons.Default.Delete, "Delete call") }
+            },
         )
     }) { pad ->
         val rec = r ?: return@Scaffold
@@ -133,21 +143,16 @@ fun CallDetailScreen(graph: AppGraph, id: Long, onBack: () -> Unit, onSetup: () 
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text("${Fmt.time(rec.callTimeSec)} · ${Fmt.duration(rec.durationMs)} · ${rec.samsungLabel ?: Fmt.label(rec.labelKind)}")
-            Text(rec.displayName, style = MaterialTheme.typography.bodySmall)
-            BackupMark(graph, rec)
-            Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                IconButton(
+            // Keep forever and the Drive copy: what happens to this call's data, as rows of one style.
+            Column {
+                StatusRow(
+                    if (rec.keepForever) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                    if (rec.keepForever) "Kept forever: retention never deletes this call" else "Keep forever (protect from retention)",
+                    highlight = rec.keepForever,
                     onClick = { toggleKeep(scope, graph, rec) { pendingKeep = it } },
-                    modifier = androidx.compose.ui.Modifier.semantics { contentDescription = if (rec.keepForever) "Kept forever" else "Keep forever" },
-                ) {
-                    Icon(if (rec.keepForever) Icons.Default.Bookmark else Icons.Default.BookmarkBorder, null,
-                        tint = if (rec.keepForever) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Text(
-                    if (rec.keepForever) "Kept forever — retention policies never delete this call's audio or transcript."
-                    else "Keep forever: protect this call from retention policies.",
-                    style = MaterialTheme.typography.bodySmall,
                 )
+                TagRow(graph, rec)
+                BackupMark(graph, rec)
             }
             if (!rec.fileMissing) AudioPlayer(rec.uri)
 
@@ -184,10 +189,10 @@ fun CallDetailScreen(graph: AppGraph, id: Long, onBack: () -> Unit, onSetup: () 
             }
 
             if (rec.verdict != null) AnalysisCard(rec)
-            TagPicker(graph, rec)
             if (rec.transcriptText != null) TranscriptCard(rec)
             CostCard(rec)
             CallerRules(graph, rec, onPolicies)
+            Text(rec.displayName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }
@@ -195,7 +200,7 @@ fun CallDetailScreen(graph: AppGraph, id: Long, onBack: () -> Unit, onSetup: () 
 @Composable
 private fun AnalysisCard(r: RecordingEntity) {
     Card(colors = CardDefaults.cardColors(containerColor = verdictColor(r.verdict) ?: MaterialTheme.colorScheme.surfaceVariant)) {
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) { SelectionContainer {
             Column(Modifier.padding(12.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val pct = ((r.spamConfidence ?: 0.0) * 100).toInt()
                 val v = when (r.verdict) { "spam" -> "ספאם"; "not_spam" -> "לא ספאם"; else -> "לא ברור" }
@@ -204,35 +209,67 @@ private fun AnalysisCard(r: RecordingEntity) {
                 r.callerIntent?.let { Text(it, color = androidx.compose.ui.graphics.Color.Black) }
                 r.summary?.let { Text(it, color = androidx.compose.ui.graphics.Color.Black) }
             }
+        } }
+    }
+}
+
+/** Share icon: summary, full transcript, or both (whatever the call has), as plain text to any app. */
+@Composable
+private fun ShareMenu(r: RecordingEntity) {
+    val ctx = LocalContext.current
+    val parts = ShareText.parts(r)
+    if (parts.isEmpty()) return
+    var open by remember { mutableStateOf(false) }
+    androidx.compose.foundation.layout.Box {
+        IconButton(onClick = { open = true }) { Icon(Icons.Default.Share, "Share") }
+        androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            parts.forEach { p ->
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text("Share ${p.label.lowercase()}") },
+                    onClick = { open = false; ShareText.share(ctx, r, p) },
+                )
+            }
         }
     }
 }
 
-/** Tag chips; picking one is a manual override that re-analysis keeps. "Use AI tag" restores the analysed tag. */
+/**
+ * The call's tag as one status row; tapping it opens the list. Picking one is a manual override that re-analysis
+ * keeps; "Use AI tag" restores the analysed tag.
+ */
 @Composable
-private fun TagPicker(graph: AppGraph, r: RecordingEntity) {
+private fun TagRow(graph: AppGraph, r: RecordingEntity) {
     val scope = rememberCoroutineScope()
     val dao = graph.db.recordings()
-    Column {
-        val note = when {
-            r.relationship == null -> "not tagged yet"
-            r.relationshipManual -> "set by you"
-            else -> "set by AI"
-        }
-        Text("Tag · $note", fontWeight = FontWeight.Bold)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    var open by remember { mutableStateOf(false) }
+    val who = when {
+        r.relationship == null -> ""
+        r.relationshipManual -> " (set by you)"
+        else -> " (set by AI)"
+    }
+    androidx.compose.foundation.layout.Box {
+        StatusRow(
+            if (r.relationship != null) Icons.AutoMirrored.Filled.Label else Icons.AutoMirrored.Outlined.OutlinedLabel,
+            r.relationship?.let { "Tag: ${it.en}$who" } ?: "Tag: none yet (tap to choose)",
+            highlight = r.relationship != null,
+            onClick = { open = true },
+        )
+        androidx.compose.material3.DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             Relationship.entries.forEach { t ->
-                FilterChip(
-                    selected = r.relationship == t,
-                    onClick = { scope.launch { dao.setRelationship(r.id, t.name, manual = true) } },
-                    label = { Text(t.en) },
+                androidx.compose.material3.DropdownMenuItem(
+                    text = { Text(t.en + if (r.relationship == t) "  ✓" else "") },
+                    onClick = { open = false; scope.launch { dao.setRelationship(r.id, t.name, manual = true) } },
                 )
             }
+            if (r.relationshipManual) androidx.compose.material3.DropdownMenuItem(
+                text = { Text(if (r.analysisJson != null) "Use AI tag" else "Clear (let AI tag it)") },
+                onClick = {
+                    open = false
+                    val ai = AnalysisPrompt.relationshipFrom(r.analysisJson)
+                    scope.launch { dao.setRelationship(r.id, ai?.name, manual = false) }
+                },
+            )
         }
-        if (r.relationshipManual) TextButton(onClick = {
-            val ai = AnalysisPrompt.relationshipFrom(r.analysisJson)
-            scope.launch { dao.setRelationship(r.id, ai?.name, manual = false) }
-        }) { Text(if (r.analysisJson != null) "Use AI tag" else "Clear (let AI tag it)") }
     }
 }
 
@@ -271,16 +308,18 @@ private fun TranscriptCard(r: RecordingEntity) {
 private fun CostCard(r: RecordingEntity) {
     if (r.transcriptionCostUsd == null && r.analysisCostUsd == null) return
     Column {
-        Text("Cost", fontWeight = FontWeight.Bold)
-        r.transcriptionCostUsd?.let {
-            Text("Transcription: ${Fmt.usd(it)} (≈ ${"%.1f".format((r.transcriptionGpuMs ?: 0) / 1000.0)} s GPU, estimate)", style = MaterialTheme.typography.bodySmall)
-        }
-        r.analysisCostUsd?.let {
-            Text("Analysis: ${Fmt.usd(it)} (${r.analysisInputTokens} in / ${r.analysisOutputTokens} out tokens)", style = MaterialTheme.typography.bodySmall)
-        }
-        Text("Total: ${Fmt.usd(r.totalCostUsd)}", style = MaterialTheme.typography.bodySmall)
+        Heading("Cost: ${Fmt.usd(r.totalCostUsd)}")
+        val parts = listOfNotNull(
+            r.transcriptionCostUsd?.let { "transcription ${Fmt.usd(it)} (≈ ${"%.1f".format((r.transcriptionGpuMs ?: 0) / 1000.0)} s GPU, estimate)" },
+            r.analysisCostUsd?.let { "summary ${Fmt.usd(it)} (${r.analysisInputTokens} in / ${r.analysisOutputTokens} out tokens)" },
+        )
+        Text(parts.joinToString(" · ").replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodySmall)
     }
 }
+
+/** Section heading of the call page. */
+@Composable
+private fun Heading(text: String) = Text(text, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
 
 @Composable
 private fun CallerRules(graph: AppGraph, r: RecordingEntity, onPolicies: () -> Unit) {
@@ -291,7 +330,7 @@ private fun CallerRules(graph: AppGraph, r: RecordingEntity, onPolicies: () -> U
     val effective = resolution.policy
     val own = policies.firstOrNull { PolicyResolver.matches(it, r.counterparty) }
     Column {
-        Text("Policy for this call", fontWeight = FontWeight.Bold)
+        Heading("Policy for this call")
         Text(resolution.reason { callerTypeTitle(it) }, style = MaterialTheme.typography.bodySmall)
         val days = { d: Int -> if (d < 0) "forever" else "$d days" }
         val what = (if (effective.transcribe) "transcribe" else "don't transcribe") +
@@ -303,11 +342,15 @@ private fun CallerRules(graph: AppGraph, r: RecordingEntity, onPolicies: () -> U
         )
         if (r.keptForever()) Text("Marked keep forever: never deleted, whatever the policy says.", style = MaterialTheme.typography.bodySmall)
         val cp = r.counterparty
-        if (cp != null) Row {
-            TextButton(onClick = { scope.launch { setCallerPolicy(graph, cp, own, effective, true) } }) { Text("Always process") }
-            TextButton(onClick = { scope.launch { setCallerPolicy(graph, cp, own, effective, false) } }) { Text("Never process") }
+        // Text buttons without side padding, so they line up with the text above.
+        val flat = androidx.compose.foundation.layout.PaddingValues(vertical = 8.dp)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            if (cp != null) {
+                TextButton(contentPadding = flat, onClick = { scope.launch { setCallerPolicy(graph, cp, own, effective, true) } }) { Text("Always process") }
+                TextButton(contentPadding = flat, onClick = { scope.launch { setCallerPolicy(graph, cp, own, effective, false) } }) { Text("Never process") }
+            }
+            TextButton(contentPadding = flat, onClick = onPolicies) { Text("Edit policies…") }
         }
-        TextButton(onClick = onPolicies) { Text("Edit policies…") }
     }
 }
 
@@ -331,12 +374,27 @@ private fun BackupMark(graph: AppGraph, rec: RecordingEntity) {
     val b = backup ?: return
     if (!b.enabled) return
     val done = androidx.compose.runtime.remember(rec) { app.callscribe.backup.BackupFormat.isBackedUp(rec) }
-    Text(
-        if (done) "☁ Backed up to Google Drive" + (rec.backedUpAt?.let { " · " + Fmt.time(it / 1000) } ?: "")
-        else "☁ Not on Google Drive yet: goes up with the next backup" + if (b.wifiOnly) " (on Wi-Fi)" else "",
-        style = MaterialTheme.typography.bodySmall,
-        color = if (done) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.tertiary,
+    StatusRow(
+        if (done) Icons.Default.CloudDone else Icons.Default.CloudQueue,
+        if (done) "Backed up to Google Drive" + (rec.backedUpAt?.let { " · " + Fmt.time(it / 1000) } ?: "")
+        else "Not on Google Drive yet: goes up with the next backup" + if (b.wifiOnly) " (on Wi-Fi)" else "",
+        highlight = done,
     )
+}
+
+/** One status line of the call page: icon + short text, the whole row tappable when [onClick] is set. */
+@Composable
+private fun StatusRow(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String, highlight: Boolean, onClick: (() -> Unit)? = null) {
+    Row(
+        Modifier.fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(icon, null, Modifier.size(20.dp), tint = if (highlight) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(text, style = MaterialTheme.typography.bodyMedium)
+    }
 }
 
 /** Removes a call from CallScribe after its audio was trashed: stops any work on it and queues its Drive copies for removal. */

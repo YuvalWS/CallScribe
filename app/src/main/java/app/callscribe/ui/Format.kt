@@ -47,6 +47,7 @@ object Fmt {
         LabelKind.SPAM -> "Spam"
         LabelKind.FRAUD -> "Fraud"
         LabelKind.OTHER_LABEL -> "Labelled"
+        LabelKind.CALLER_ID -> "Caller ID (not in contacts)"
     }
 }
 

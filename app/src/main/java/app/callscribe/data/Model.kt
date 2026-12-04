@@ -6,7 +6,11 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import kotlinx.serialization.Serializable
 
-enum class LabelKind { CONTACT, UNKNOWN_NUMBER, PRIVATE, SPAM, FRAUD, OTHER_LABEL }
+/**
+ * What Samsung's file name says about the other side. [CALLER_ID]: a name in the file name that isn't one of the
+ * user's contacts (Samsung's caller ID / tagged business names); set by [app.callscribe.detect.CallerNames].
+ */
+enum class LabelKind { CONTACT, UNKNOWN_NUMBER, PRIVATE, SPAM, FRAUD, OTHER_LABEL, CALLER_ID }
 
 enum class Status {
     NOT_TRANSCRIBED, SKIPPED_BY_RULE, QUEUED, TRANSCRIBING, TRANSCRIBED, ANALYZING, ANALYZED, FAILED
@@ -93,7 +97,7 @@ enum class CallerType {
     companion object {
         fun of(kind: LabelKind) = when (kind) {
             LabelKind.CONTACT -> CONTACT
-            LabelKind.UNKNOWN_NUMBER, LabelKind.OTHER_LABEL -> UNKNOWN_NUMBER
+            LabelKind.UNKNOWN_NUMBER, LabelKind.OTHER_LABEL, LabelKind.CALLER_ID -> UNKNOWN_NUMBER
             LabelKind.PRIVATE -> PRIVATE
             LabelKind.SPAM, LabelKind.FRAUD -> SPAM_FRAUD
         }

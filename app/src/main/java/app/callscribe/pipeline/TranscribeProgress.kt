@@ -23,9 +23,7 @@ class TranscribeProgress(private val context: Context, private val row: Recordin
     private val id = ID_BASE + (row.id % 1_000_000).toInt()
 
     init {
-        context.getSystemService(NotificationManager::class.java).createNotificationChannel(
-            NotificationChannel(CHANNEL, "Transcription progress", NotificationManager.IMPORTANCE_LOW)
-        )
+        NoteChannel.PROGRESS.create(context)
     }
 
     private fun build(pct: Int) = NotificationCompat.Builder(context, CHANNEL)

@@ -49,6 +49,10 @@ interface RecordingDao {
     @Query("UPDATE recordings SET relationship = :tag, relationshipManual = :manual, updatedAt = :now WHERE id = :id")
     suspend fun setRelationship(id: Long, tag: String?, manual: Boolean, now: Long = System.currentTimeMillis())
 
+    /** [kind] = [LabelKind.name]. Leaves updatedAt alone. */
+    @Query("UPDATE recordings SET labelKind = :kind WHERE id = :id")
+    suspend fun setLabelKind(id: Long, kind: String)
+
     @Query("DELETE FROM recordings WHERE id = :id")
     suspend fun deleteById(id: Long)
 
