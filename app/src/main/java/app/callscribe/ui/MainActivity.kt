@@ -68,7 +68,7 @@ private fun AppNav(graph: app.callscribe.AppGraph, openId: Long, openRetention: 
     val nav = rememberNavController()
     LaunchedEffect(openId, openRetention, openBackup, openProviders) {
         if (openId > 0) { nav.navigate("detail/$openId"); consumed() }
-        if (openRetention) { nav.navigate("retention"); consumed() }
+        if (openRetention) { nav.navigate("policies?due=true"); consumed() }
         if (openBackup) { nav.navigate("backup"); consumed() }
         if (openProviders) { nav.navigate("providers"); consumed() }
     }
@@ -88,7 +88,7 @@ private fun AppNav(graph: app.callscribe.AppGraph, openId: Long, openRetention: 
         composable("settings") {
             SettingsScreen(
                 graph, onBack = { nav.popBackStack() }, onProviders = { nav.navigate("providers") },
-                onRules = { nav.navigate("policies") }, onRetention = { nav.navigate("retention") },
+                onRules = { nav.navigate("policies") },
                 onRunSetup = { nav.navigate("setup?start=${SetupStep.WELCOME.name}") },
                 onBackup = { nav.navigate("backup") }, onLog = { nav.navigate("log") },
                 onNotifications = { nav.navigate("notifications") }, onAdvanced = { nav.navigate("advanced") },
@@ -102,8 +102,10 @@ private fun AppNav(graph: app.callscribe.AppGraph, openId: Long, openRetention: 
             OnboardingScreen(graph, start, onExit = { nav.popBackStack() }, onFinish = { nav.popBackStack() })
         }
         composable("providers") { ProvidersScreen(graph, onBack = { nav.popBackStack() }) }
-        composable("policies") { PoliciesScreen(graph, onBack = { nav.popBackStack() }, onRetention = { nav.navigate("retention") }) }
-        composable("retention") { RetentionScreen(graph, onBack = { nav.popBackStack() }) }
+        composable(
+            "policies?due={due}",
+            arguments = listOf(androidx.navigation.navArgument("due") { type = androidx.navigation.NavType.BoolType; defaultValue = false }),
+        ) { e -> PoliciesScreen(graph, onBack = { nav.popBackStack() }, openDue = e.arguments?.getBoolean("due") == true) }
         composable("backup") { BackupScreen(graph, onBack = { nav.popBackStack() }, onPolicies = { nav.navigate("policies") }) }
     }
 }

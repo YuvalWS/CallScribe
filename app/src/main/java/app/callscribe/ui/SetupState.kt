@@ -37,7 +37,12 @@ data class SetupStatus(
     fun isDone(step: SetupStep): Boolean = step.isDone(this)
 
     /** Can the user leave this step with Next? Audio access is the one hard requirement. */
-    fun canContinue(step: SetupStep): Boolean = step != SetupStep.PERMISSIONS || audioGranted
+    /** Next is blocked until the step's must-have is done; Skip stays available on skippable steps. */
+    fun canContinue(step: SetupStep): Boolean = when (step) {
+        SetupStep.PERMISSIONS -> audioGranted
+        SetupStep.TRANSCRIPTION -> transcriberConfigured
+        else -> true
+    }
 
     /** Things the call-list banner nags about, in display order. */
     fun missingRequired(): List<String> = buildList {
@@ -73,29 +78,40 @@ enum class Recommendation(val title: String, val detail: String) {
     NOTIFICATIONS("Turn on notifications", "Get told when a call is transcribed and whether it looked like spam."),
     CONTACTS(
         "Allow access to contacts",
-        "Samsung puts caller-ID names (businesses, tagged numbers) into recordings just like contact names. With " +
-            "contacts access CallScribe tells them apart, so those calls follow your unknown-numbers policy. Contacts never leave the phone.",
+        "Tells your contacts apart from Samsung's caller-ID names (businesses, tagged numbers). Contacts never leave the phone.",
     ),
 }
 
-/** The two simple starting choices offered during onboarding, mapped onto the existing policies. */
+/** The simple starting choices offered during onboarding, mapped onto the existing caller-type policies. */
 enum class StartingPolicy(val title: String, val detail: String) {
+    ALL(
+        "Process every call automatically",
+        "Every new call is transcribed and summarized as it arrives, contacts included.",
+    ),
     AUTOMATIC(
         "Process unknown & spam callers automatically",
-        "New calls from unknown, private and spam / fraud-labelled numbers are transcribed and summarized as they arrive. Calls with your contacts are left alone until you tap Transcribe.",
+        "Calls with your contacts wait until you tap Transcribe.",
     ),
     MANUAL(
         "Only when I tap Transcribe",
-        "Nothing is sent anywhere automatically. You choose which calls to transcribe.",
+        "Nothing is sent anywhere automatically.",
     ),
     ;
 
     companion object {
-        fun current(autoEnabled: Boolean) = if (autoEnabled) AUTOMATIC else MANUAL
+        /** Which choice the current settings match. Pure. */
+        fun current(autoEnabled: Boolean, policies: List<PolicyEntity> = emptyList()): StartingPolicy {
+            if (!autoEnabled) return MANUAL
+            val types = policies.filter { it.callerType != null }
+            return if (types.isNotEmpty() && types.all { it.transcribe }) ALL else AUTOMATIC
+        }
 
-        /** Group policies to update for [choice] (contact policies are never touched). Pure — unit-tested. */
+        /** Caller-type policies to update for [choice] (contact policies are never touched). Pure — unit-tested. */
         fun groupUpdates(choice: StartingPolicy, policies: List<PolicyEntity>): List<PolicyEntity> = when (choice) {
             MANUAL -> emptyList()
+            ALL -> policies.mapNotNull { p ->
+                if (p.callerType == null || (p.transcribe && p.summarize)) null else p.copy(transcribe = true, summarize = true)
+            }
             AUTOMATIC -> policies.mapNotNull { p ->
                 val kind = p.callerType ?: return@mapNotNull null
                 val want = kind != CallerType.CONTACT
@@ -103,6 +119,6 @@ enum class StartingPolicy(val title: String, val detail: String) {
             }
         }
 
-        fun autoEnabled(choice: StartingPolicy) = choice == AUTOMATIC
+        fun autoEnabled(choice: StartingPolicy) = choice != MANUAL
     }
 }

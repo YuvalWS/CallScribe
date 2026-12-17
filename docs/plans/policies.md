@@ -37,6 +37,16 @@ Every policy has the same fields:
 | Keep transcript & summary | forever / N days — opt-in | forever |
 | Keep in cloud backup | forever / N days / **same as phone** | same as phone |
 
+## Screen layout (Dec 2026)
+- **All callers.** While the four caller-type policies are equal, the screen shows them as one **All callers** card;
+  an edit there writes the same change to all four rows (one confirmation, `CallerTypePolicies.applyAll`). "Set per
+  caller type" shows the four cards; when they differ they always show, with "Use one policy for all callers…".
+  UI only: the database still has four rows and the resolver is unchanged.
+- **Cloud rows** ("Keep in Drive backup") and cloud warnings show only while Drive backup is on.
+- **Due for deletion** sits at the top of Policies (the separate Retention review screen is gone): a one-line summary
+  that expands to the lists, "Move N to trash" and "Delete text of N calls". The retention notification opens it.
+- Longer explanations sit behind (i) buttons next to the section titles.
+
 ## Precedence (fixed, documented, shown in the app)
 
 **Contact > Contact group > Tag > Caller type > Built-in default.**

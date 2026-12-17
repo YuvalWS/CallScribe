@@ -49,11 +49,7 @@ fun NotificationsScreen(onBack: () -> Unit) {
         val nm = ctx.getSystemService(NotificationManager::class.java)
         val allowed = ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED &&
             nm.areNotificationsEnabled()
-        Text(
-            "Android keeps these settings. This screen shows them as they are and opens Android's page for each kind, " +
-                "so it is always in step with the phone's settings.",
-            style = MaterialTheme.typography.bodySmall,
-        )
+        Text("These are Android's own settings; tap a kind to change it.", style = MaterialTheme.typography.bodySmall)
         if (!allowed) {
             Text("Notifications are off for CallScribe.", color = MaterialTheme.colorScheme.error)
             Button(onClick = {

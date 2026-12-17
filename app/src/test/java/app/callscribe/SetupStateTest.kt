@@ -32,6 +32,10 @@ class SetupStateTest {
         val noNotif = all.copy(notificationsGranted = false)
         assertTrue(noNotif.canContinue(SetupStep.PERMISSIONS))
         assertFalse(noNotif.isDone(SetupStep.PERMISSIONS))
+        // Transcription: Next waits for Set up (Skip is still offered, the step is skippable).
+        assertFalse(all.copy(transcriberConfigured = false).canContinue(SetupStep.TRANSCRIPTION))
+        assertTrue(SetupStep.TRANSCRIPTION.skippable)
+        assertTrue(all.canContinue(SetupStep.TRANSCRIPTION))
     }
 
     @Test fun stepCompletion() {
@@ -74,6 +78,25 @@ class SetupStateTest {
         assertFalse(StartingPolicy.autoEnabled(StartingPolicy.MANUAL))
         assertEquals(StartingPolicy.MANUAL, StartingPolicy.current(false))
         assertEquals(StartingPolicy.AUTOMATIC, StartingPolicy.current(true))
+    }
+
+    @Test fun allPolicyTurnsOnEveryCallerTypeButNotContacts() {
+        val contact = PolicyEntity(id = 99, displayName = "Mom", numbers = "541234567", transcribe = false, summarize = false)
+        val start = groups(false).map { it.copy(summarize = false) } + contact
+        val updates = StartingPolicy.groupUpdates(StartingPolicy.ALL, start)
+        assertEquals(CallerType.entries.toSet(), updates.map { it.callerType }.toSet())
+        assertTrue(updates.all { it.transcribe && it.summarize })
+        assertTrue(StartingPolicy.autoEnabled(StartingPolicy.ALL))
+        assertTrue(StartingPolicy.groupUpdates(StartingPolicy.ALL, groups(true)).isEmpty())
+    }
+
+    @Test fun currentChoiceFollowsThePolicies() {
+        assertEquals(StartingPolicy.ALL, StartingPolicy.current(true, groups(true)))
+        val unknownOnly = StartingPolicy.groupUpdates(StartingPolicy.AUTOMATIC, groups(true))
+            .let { up -> groups(true).map { g -> up.firstOrNull { it.id == g.id } ?: g } }
+        assertEquals(StartingPolicy.AUTOMATIC, StartingPolicy.current(true, unknownOnly))
+        assertEquals(StartingPolicy.MANUAL, StartingPolicy.current(false, groups(true)))
+        assertEquals(StartingPolicy.ALL, StartingPolicy.entries.first())
     }
 
     @Test fun existingCallsStepComesAfterNewCallPolicyAndIsOptional() {

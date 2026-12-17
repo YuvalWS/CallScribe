@@ -45,13 +45,11 @@ fun ProvidersScreen(graph: AppGraph, onBack: () -> Unit) {
 
     Page("Providers", onBack) {
         val st = s ?: return@Page
-        Text(
+        SectionWithInfo(
+            "Transcription",
             "CallScribe has no servers of its own. Audio goes to the transcription endpoint you set up here, " +
                 "and transcripts to the AI provider you choose. You pay those providers directly.",
-            style = MaterialTheme.typography.bodySmall,
         )
-
-        Section("Transcription")
         TranscriptionProviderFields(graph, st)
         HorizontalDivider()
 
@@ -122,58 +120,67 @@ private fun RunPodSection(graph: AppGraph, st: AppSettings) {
         },
         onTest = { graph.providers.transcriber(graph.settings.get().copy(transcriberId = "ivrit-runpod"))!!.test() },
     )
-    Text(
-        "1. Create a RunPod API key (RunPod → Settings → API Keys → Create API Key, access \"All\" or Read/Write) " +
-            "and paste it below. RunPod shows it only once.",
-        style = MaterialTheme.typography.bodySmall,
-    )
-    OutlinedButton(onClick = {
-        runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(RunPodSetup.KEY_PAGE))) }
-    }) { Text("Open RunPod API keys") }
-    KeyField(check, "RunPod API key")
-    Text(
-        "2. Tap Set up automatically: CallScribe uses your existing ivrit.ai endpoint, or creates one with 0 idle " +
-            "workers — it costs nothing until a call is transcribed.",
-        style = MaterialTheme.typography.bodySmall,
-    )
-    Button(enabled = setup != TestResult.Testing, onClick = {
-        scope.launch {
-            check.commitDraft()
-            val key = graph.secrets.get(SecretStore.Key.RUNPOD_API_KEY)
-            if (key.isNullOrBlank()) { setup = TestResult.NoKey("RunPod"); return@launch }
-            setup = TestResult.Testing
-            setup = try {
-                val out = RunPodSetup(key).findOrCreate()
-                endpoint = out.endpoint.id
-                graph.settings.update { it.copy(runpodEndpointId = out.endpoint.id) }
-                val health = runCatching { graph.providers.transcriber(graph.settings.get().copy(transcriberId = "ivrit-runpod"))!!.test() }
-                    .getOrElse { "Endpoint saved; the connection check failed: ${it.message}" }
-                TestResult.Ok(
-                    (if (out.created) "Created endpoint \"${out.endpoint.name}\" in your RunPod account." else "Found your ivrit.ai endpoint \"${out.endpoint.name}\".") +
-                        " Saved. $health",
-                )
-            } catch (e: Exception) {
-                TestResult.Error(e.message ?: e.javaClass.simpleName)
-            }
+    val ready = check.masked != null && st.runpodEndpointId.isNotBlank()
+    var changeKey by remember { mutableStateOf(false) }
+
+    /** Saves the key, finds or creates the ivrit.ai endpoint, saves it and checks it — one tap. */
+    fun runSetup() = scope.launch {
+        check.commitDraft()
+        val key = graph.secrets.get(SecretStore.Key.RUNPOD_API_KEY)
+        if (key.isNullOrBlank()) { setup = TestResult.NoKey("RunPod"); return@launch }
+        setup = TestResult.Testing
+        setup = try {
+            val out = RunPodSetup(key).findOrCreate()
+            endpoint = out.endpoint.id
+            graph.settings.update { it.copy(runpodEndpointId = out.endpoint.id) }
+            val health = runCatching { graph.providers.transcriber(graph.settings.get().copy(transcriberId = "ivrit-runpod"))!!.test() }
+                .getOrElse { "The connection check failed: ${it.message}" }
+            changeKey = false
+            TestResult.Ok(
+                (if (out.created) "Created endpoint \"${out.endpoint.name}\" (no cost until a call is transcribed)."
+                else "Using your endpoint \"${out.endpoint.name}\".") + " $health",
+            )
+        } catch (e: Exception) {
+            TestResult.Error(e.message ?: e.javaClass.simpleName)
         }
-    }) { Text("Set up automatically") }
-    setup?.let { ResultCard(it, okTitle = "✓ RunPod is set up", errorTitle = "✗ Automatic setup failed", busy = "Setting up your endpoint…") }
-    Text("Or fill in your own endpoint:", style = MaterialTheme.typography.bodySmall)
-    Field("Endpoint ID", endpoint) { endpoint = it.trim() }
-    Field("Model", model) { model = it.trim() }
-    Field("Worker price, USD per second (for cost estimates)", price, KeyboardType.Decimal) { price = it }
-    Text("RunPod bills the worker's start-up and idle time too. This price is corrected from your RunPod balance after each bulk run.",
-        style = MaterialTheme.typography.bodySmall)
-    SwitchRow("Separate speakers (diarization, slower)", st.diarize) { v -> scope.launch { graph.settings.update { it.copy(diarize = v) } } }
-    SaveAndTest(check)
+    }
+
+    if (ready && !changeKey) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("✓ RunPod is set up", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+            androidx.compose.material3.TextButton(enabled = setup != TestResult.Testing, onClick = { check.test() }) { Text("Check") }
+            androidx.compose.material3.TextButton(onClick = { changeKey = true }) { Text("Change key") }
+        }
+        check.result?.let { ResultCard(it) }
+    } else {
+        Text("1. Create an API key in RunPod (access \"All\") and paste it here.")
+        OutlinedButton(onClick = {
+            runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(RunPodSetup.KEY_PAGE))) }
+        }) { Text("Open RunPod API keys") }
+        KeyField(check, "RunPod API key", showSave = false)
+        Text("2. Tap Set up. CallScribe finds or creates the ivrit.ai endpoint for you.")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(enabled = setup != TestResult.Testing && (check.draft.isNotBlank() || check.masked != null), onClick = { runSetup() }) {
+                Text("Set up")
+            }
+            if (changeKey) androidx.compose.material3.TextButton(onClick = { changeKey = false; check.draft = "" }) { Text("Cancel") }
+        }
+    }
+    setup?.let { ResultCard(it, okTitle = "✓ RunPod is ready", errorTitle = "✗ Setup failed", busy = "Setting up your endpoint…") }
+    SwitchRow("Separate speakers (slower)", st.diarize) { v -> scope.launch { graph.settings.update { it.copy(diarize = v) } } }
+    Collapsible("Advanced") {
+        Field("Endpoint ID", endpoint) { endpoint = it.trim() }
+        Field("Model", model) { model = it.trim() }
+        Field("Worker price, USD per second", price, KeyboardType.Decimal) { price = it }
+        Text("Used for cost estimates; corrected from your RunPod balance after each bulk run.", style = MaterialTheme.typography.bodySmall)
+        SaveAndTest(check, showResult = !(ready && !changeKey))
+    }
 }
 
 @Composable
 private fun GeminiSection(graph: AppGraph, st: AppSettings) {
-    Text("Get a key at aistudio.google.com → API keys. The free tier allows ~15 requests/minute; calls are spaced automatically.",
-        style = MaterialTheme.typography.bodySmall)
-    Text("Privacy: on Gemini's free tier Google may use your prompts (i.e. call transcripts) to improve its products. " +
-        "Use a paid tier or another provider for private calls.",
+    Text("Get a key at aistudio.google.com → API keys.")
+    Text("Free tier: Google may use your call transcripts to improve its products.",
         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
     var model by remember { mutableStateOf(st.geminiModel) }
     var rpm by remember { mutableStateOf(st.geminiRpm.toString()) }
@@ -198,19 +205,20 @@ private fun GeminiSection(graph: AppGraph, st: AppSettings) {
         val key = graph.secrets.get(SecretStore.Key.GEMINI_API_KEY) ?: throw ProviderError("No Gemini API key entered: paste it above first.", false)
         ModelCatalog.gemini(key)
     }
-    Field("Requests per minute allowed", rpm, KeyboardType.Number) { rpm = it }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Field("$ / M input tokens", pin, KeyboardType.Decimal, Modifier.weight(1f)) { pin = it }
-        Field("$ / M output tokens", pout, KeyboardType.Decimal, Modifier.weight(1f)) { pout = it }
+    Collapsible("Advanced") {
+        Field("Requests per minute allowed", rpm, KeyboardType.Number) { rpm = it }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Field("$ / M input tokens", pin, KeyboardType.Decimal, Modifier.weight(1f)) { pin = it }
+            Field("$ / M output tokens", pout, KeyboardType.Decimal, Modifier.weight(1f)) { pout = it }
+        }
+        Text("Leave prices at 0 on the free tier.", style = MaterialTheme.typography.bodySmall)
     }
-    Text("Leave prices at 0 on the free tier.", style = MaterialTheme.typography.bodySmall)
     SaveAndTest(check)
 }
 
 @Composable
 private fun OpenRouterSection(graph: AppGraph, st: AppSettings) {
-    Text("Get a key at openrouter.ai → Keys. Each request is billed; the exact cost is recorded per call. " +
-        "Default model anthropic/claude-haiku-5.5 costs about $0.0005 per call.", style = MaterialTheme.typography.bodySmall)
+    Text("Get a key at openrouter.ai → Keys. About $0.0005 per call with the default model.")
     var model by remember { mutableStateOf(st.openrouterModel) }
     val check = rememberConnectionCheck(
         graph, "OpenRouter", SecretStore.Key.OPENROUTER_API_KEY,
@@ -225,7 +233,7 @@ private fun OpenRouterSection(graph: AppGraph, st: AppSettings) {
 
 @Composable
 private fun ClaudeSection(graph: AppGraph, st: AppSettings) {
-    Text("Create an API key at console.anthropic.com.", style = MaterialTheme.typography.bodySmall)
+    Text("Get a key at console.anthropic.com.")
     val models = app.callscribe.providers.claude.ClaudeAnalyzer.PRICES
     var model by remember { mutableStateOf(st.claudeModel) }
     val check = rememberConnectionCheck(
@@ -257,7 +265,7 @@ private fun Field(label: String, value: String, type: KeyboardType = KeyboardTyp
  * background; a key typed but not saved is saved anyway by Save / Test connection / Set up automatically.
  */
 @Composable
-private fun KeyField(check: ConnectionCheck, label: String) {
+private fun KeyField(check: ConnectionCheck, label: String, showSave: Boolean = true) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedTextField(
             check.draft, { check.draft = it }, label = { Text(label) }, singleLine = true, modifier = Modifier.weight(1f),
@@ -265,7 +273,7 @@ private fun KeyField(check: ConnectionCheck, label: String) {
             supportingText = { Text(if (check.masked != null) "Saved: ${check.masked}" else "Not set") },
             visualTransformation = PasswordVisualTransformation(),
         )
-        OutlinedButton(enabled = check.draft.isNotBlank(), onClick = { check.saveAndCheck() }) { Text("Save key") }
+        if (showSave) OutlinedButton(enabled = check.draft.isNotBlank(), onClick = { check.saveAndCheck() }) { Text("Save key") }
     }
 }
 
@@ -353,13 +361,13 @@ internal fun connectionHint(message: String): String? {
 }
 
 @Composable
-private fun SaveAndTest(check: ConnectionCheck) {
+private fun SaveAndTest(check: ConnectionCheck, showResult: Boolean = true) {
     val busy = check.result == TestResult.Testing || check.result == TestResult.Checking
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = { check.saveAndCheck() }) { Text("Save") }
         OutlinedButton(enabled = !busy, onClick = { check.test() }) { Text("Test connection") }
     }
-    check.result?.let { ResultCard(it) }
+    if (showResult) check.result?.let { ResultCard(it) }
 }
 
 /** A large green / red result card, scrolled into view so it isn't missed below the fold. */

@@ -14,6 +14,7 @@ import app.callscribe.providers.AudioInput
 import app.callscribe.providers.CallMeta
 import app.callscribe.providers.ProviderError
 import app.callscribe.providers.Segment
+import app.callscribe.providers.SpeakerTranscript
 import app.callscribe.providers.TranscriptionState
 import app.callscribe.providers.ondevice.LocalTranscriber
 import app.callscribe.providers.ondevice.SegmentAssembler
@@ -362,7 +363,11 @@ class ProcessWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         val time = DateTimeFormatter.ofPattern("EEE yyyy-MM-dd HH:mm")
             .format(Instant.ofEpochSecond(row.callTimeSec).atZone(ZoneId.systemDefault()))
         val meta = CallMeta(row.counterparty, row.samsungLabel, row.labelKind.name, row.durationMs / 1000, time)
-        val res = an.analyze(row.transcriptText!!, meta)
+        // Speaker-labelled when speaker separation ran, so the AI can tell who said what.
+        val segments = row.transcriptJson?.let {
+            runCatching { segJson.decodeFromString(ListSerializer(Segment.serializer()), it) }.getOrNull()
+        }.orEmpty()
+        val res = an.analyze(SpeakerTranscript.build(segments, row.transcriptText!!), meta)
         val cur = dao.get(row.id)!!
         dao.update(
             cur.copy(

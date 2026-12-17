@@ -234,13 +234,12 @@ private fun SetupStep.ui(): StepUi = when (this) {
     SetupStep.RECORDING -> StepUi(Icons.Default.Call) { RecordingStep(it.status) }
     SetupStep.BACKGROUND -> StepUi(Icons.Default.BatteryFull) { BackgroundStep(it.status) }
     SetupStep.TRANSCRIPTION -> StepUi(Icons.Default.Subtitles) { c ->
-        Body("Transcripts are made by an ivrit.ai Hebrew model running on your own RunPod endpoint. You pay RunPod directly — about $0.003 for a 14-minute call. Paste a RunPod API key and tap Set up automatically — CallScribe finds or creates the endpoint for you.")
-        Body("You can skip this and set it up later in Settings → Providers. Until then CallScribe works as a recordings browser.")
-        StatusLine(c.status.transcriberConfigured, "Transcription is set up", "Not set up yet")
+        Body("An ivrit.ai Hebrew model on your own RunPod account writes the transcripts. About $0.003 for a 14-minute call, paid to RunPod.")
+        StatusLine(c.status.transcriberConfigured, "Transcription is set up", "Not set up yet: tap Set up below, or Skip")
         TranscriptionProviderFields(c.graph, c.settings)
     }
     SetupStep.ANALYSIS -> StepUi(Icons.Default.AutoAwesome) { c ->
-        Body("Optional: an AI model reads each transcript and writes a short summary plus a spam / not-spam verdict. Pick a provider and paste your own key. Test connection is free.")
+        Body("Optional: an AI model writes a short summary and a spam verdict for each call, with your own key.")
         StatusLine(c.status.analyzerConfigured, "AI summary is set up", "Not set up yet")
         AnalyzerProviderFields(c.graph, c.settings)
     }
@@ -355,14 +354,15 @@ private fun BackgroundStep(st: SetupStatus) {
 @Composable
 private fun PolicyStep(graph: AppGraph, autoEnabled: Boolean) {
     val scope = rememberCoroutineScope()
-    val selected = StartingPolicy.current(autoEnabled)
+    val policies by graph.db.policies().observeAll().collectAsStateWithLifecycle(initialValue = emptyList())
+    val selected = StartingPolicy.current(autoEnabled, policies)
     fun choose(c: StartingPolicy) = scope.launch {
         val dao = graph.db.policies()
         dao.ensureGroupDefaults()
         StartingPolicy.groupUpdates(c, dao.all()).forEach { dao.update(it) }
         graph.settings.update { it.copy(autoEnabled = StartingPolicy.autoEnabled(c)) }
     }
-    Body("Pick a starting point. You can fine-tune it per caller type or per contact later in Settings → Policies.")
+    Body("Pick a starting point. You can change it later in Settings → Policies.")
     StartingPolicy.entries.forEach { c ->
         val on = c == selected
         Card(
@@ -378,7 +378,7 @@ private fun PolicyStep(graph: AppGraph, autoEnabled: Boolean) {
             }
         }
     }
-    Text("Automatic processing only runs once transcription is set up. Calls shorter than 5 seconds are skipped; you can still transcribe them by hand.", style = MaterialTheme.typography.bodySmall)
+    Text("Calls shorter than 5 seconds are skipped.", style = MaterialTheme.typography.bodySmall)
 }
 
 /** Which existing calls to process during onboarding. */

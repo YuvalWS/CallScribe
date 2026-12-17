@@ -44,12 +44,13 @@ fun BackupScreen(graph: AppGraph, onBack: () -> Unit, onPolicies: () -> Unit) {
     var confirmRestore by remember { mutableStateOf(false) }
     Page("Google Drive backup", onBack) {
         val st = s ?: return@Page
-        Text(
+        SectionWithInfo(
+            "Your own Google Drive",
             "Keeps your transcripts, summaries, policies and settings — and, if you choose, the recordings — in a " +
                 "\"CallScribe Backup\" folder in your own Google Drive, with a separate subfolder for each phone. " +
-                "API keys never leave this phone. " +
-                "CallScribe can only see the files it created there.",
-            style = MaterialTheme.typography.bodySmall,
+                "API keys never leave this phone. CallScribe can only see the files it created there. " +
+                "A call goes up about 10 minutes after it's processed, and everything once a day; only new or changed " +
+                "calls are uploaded.",
         )
         DriveBackupToggles(graph, st)
         if (!st.enabled) return@Page
@@ -64,8 +65,7 @@ fun BackupScreen(graph: AppGraph, onBack: () -> Unit, onPolicies: () -> Unit) {
         }
         waiting?.let { n ->
             Text(
-                if (n == 0) "All calls are backed up." else "$n ${if (n == 1) "call waits" else "calls wait"} for the next backup " +
-                    "(a call goes up about 10 minutes after it's processed, and everything once a day).",
+                if (n == 0) "All calls are backed up." else "$n ${if (n == 1) "call waits" else "calls wait"} for the next backup.",
                 style = MaterialTheme.typography.bodySmall,
             )
         }
@@ -78,27 +78,26 @@ fun BackupScreen(graph: AppGraph, onBack: () -> Unit, onPolicies: () -> Unit) {
         Section("When")
         SwitchRow("Only on Wi-Fi", st.wifiOnly) { v -> scope.launch { drive.settings.update { it.copy(wifiOnly = v) }; drive.reschedule() } }
         SwitchRow("Only while charging", st.chargingOnly) { v -> scope.launch { drive.settings.update { it.copy(chargingOnly = v) }; drive.reschedule() } }
-        Text(
-            "Runs about 10 minutes after a call is processed, and once a day. Only new or changed calls and new recordings are uploaded.",
-            style = MaterialTheme.typography.bodySmall,
-        )
         HorizontalDivider()
 
-        Section("How long backups are kept")
-        Text(
-            "Each policy decides how long its recordings stay in the cloud backup (forever, N days, or same as on the phone). " +
-                "Expired recordings go to the Drive trash. Calls marked \"keep forever\" are always kept.",
-            style = MaterialTheme.typography.bodySmall,
-        )
-        OutlinedButton(onClick = onPolicies) { Text("Open policies") }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SectionWithInfo(
+                "How long backups are kept",
+                "Each policy decides how long its recordings stay in the Drive backup (forever, N days, or same as on " +
+                    "the phone). Expired recordings go to the Drive trash. Calls marked \"keep forever\" are always kept.",
+            )
+        }
+        OutlinedButton(onClick = onPolicies) { Text("Set in Policies") }
         HorizontalDivider()
 
-        TextButton(onClick = { scope.launch { drive.disconnect() } }) { Text("Disconnect Google Drive") }
-        Text(
-            "Disconnecting stops backups; files already in Drive stay there. To revoke access entirely: " +
-                "myaccount.google.com → Security → Third-party connections.",
-            style = MaterialTheme.typography.bodySmall,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = { scope.launch { drive.disconnect() } }) { Text("Disconnect Google Drive") }
+            InfoButton(
+                "Disconnect",
+                "Disconnecting stops backups; files already in Drive stay there. To revoke access entirely: " +
+                    "myaccount.google.com → Security → Third-party connections.",
+            )
+        }
     }
 
     if (confirmRestore) {
@@ -225,8 +224,5 @@ fun DriveBackupToggles(graph: AppGraph, st: DriveBackupSettings) {
     SwitchRow("Include recordings (audio)", st.includeAudio) { v ->
         scope.launch { drive.settings.update { it.copy(includeAudio = v) } }
     }
-    Text(
-        "Recordings take about 1 MB per minute of Drive storage. A policy with cloud retention of 0 days keeps that group's audio off Drive.",
-        style = MaterialTheme.typography.bodySmall,
-    )
+    Text("About 1 MB of Drive storage per minute of recording.", style = MaterialTheme.typography.bodySmall)
 }

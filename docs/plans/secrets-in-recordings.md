@@ -43,6 +43,8 @@ Takeaways:
 
 ## 2. Detection — options, limits and *when* each can run
 
+> **Superseded by §9 (v2 design).**
+
 ### 2.1 The ordering problem
 ```
 cloud path:   audio ──upload──▶ RunPod ──text──▶ [detector] ──▶ Room / AI / notify / webhook / Drive
@@ -212,6 +214,8 @@ than silently passing.
 
 ## 5. Recommended phased approach
 
+> **Superseded by §9 (v2 design).**
+
 **Phase 0 — close existing leaks (no detection needed, ~½ day)**
 1. Notifications: `VISIBILITY_PRIVATE` with a public version for all call results (cheap, protects every call).
 2. Stop putting model output in `ProviderError` messages shown in notifications.
@@ -310,3 +314,154 @@ val redactionOff: Boolean = false,
 - **D5 — "Delete recording" is enough** for audio for now; no muted copies.
 - **D6 — screening pass for every call** once on-device transcription exists (Phase 3, low priority since RunPod
   is user-controlled).
+
+## 9. v2 design (2026-12, not built) — multi-language, one gate for every destination
+
+> Replaces the Hebrew-only detection in §2 and the phase order in §5 where they differ.
+
+### Context
+`docs/plans/secrets-in-recordings.md` (Nov 2026, not built) designs a Hebrew-only detector. The user asks for a
+design that also works for other languages. They suggest one filter before the AI and an AI-based one after it,
+before the webhook. They also note that the AI-based filter does nothing when the webhook runs without an AI summary.
+
+What the code does today, which shapes the answer:
+- **The webhook sends the audio file plus metadata, no text** (`ProcessWorker.export`, ProcessWorker.kt:387). It
+  also runs **before** transcription (ProcessWorker.kt:102). So no text filter, rule-based or AI-based, protects the
+  webhook today. Only muting the audio does.
+- Transcription language is hard-coded `"he"` (IvritRunPodTranscriber.kt:216); `word_timestamps` is `false`.
+
+### Recommendation
+**One local, rule-based gate right after transcription.** Every destination reads its result: the stored text, the
+AI request, notifications, the webhook and Drive. The AI is an optional **second opinion**, not the gate.
+
+```
+audio → transcribe → [rule detector: spans] → mask stored text
+                                            → AI gets redacted text (+ optional "anything left?" check)
+                                            → webhook: audio with spans muted (+ masked text)
+                                            → notifications / Drive: masked text
+```
+
+#### Detection that works in any language: two layers
+1. **Structure layer (language-free).** Finds digit runs, with Whisper's spacing, dashes and dots joined, and
+   checks them:
+   - Luhn plus card prefix (cards);
+   - IBAN mod-97;
+   - national-ID check digits, from a small per-country table (IL ת"ז first);
+   - long digit runs near a code or password cue.
+   Whisper writes most numbers as digits in every language, so this layer catches most cards and IBANs with no
+   language knowledge.
+2. **Language packs (data, not code)** — one small table per language. Each table has:
+   - cue words per kind (card, ID, code, password, bank), with Hebrew prefix handling;
+   - number words, for transcribers that write words (the Zipformer on-device model);
+   - filler and back-channel words.
+   It ships with Hebrew and English. The pack is picked from the transcription language, and English cues always
+   apply too, since loanwords like CVV, PIN and password appear in Hebrew calls. An unsupported language still gets
+   the structure layer and the English cues.
+   Adding a language later means adding one table plus its fixture tests.
+
+#### Numbers written as words, or mixed ("4580 one three 15 …")
+The two layers don't run one after the other on raw text. They meet in one tokenizer.
+- **Tokens.** Every token is classified as:
+  - `NUM`: a digit group ("4580", "15"), or a number word from **any** loaded pack, so English words in a Hebrew
+    call count too; this includes Hebrew ו-prefixed words ("ושלוש");
+  - `GLUE`: a filler, back-channel or correction word ("um", "אה", "כן", "רגע", "sorry"), or punctuation;
+  - `OTHER`: anything else.
+- **Regions.** A region is a run of `NUM` tokens. Up to 3 `GLUE` tokens or 1 `OTHER` token may sit between them,
+  and the run continues across segments when the pause is under about 3 s. Each region keeps its exact character
+  and time range in the original text, so masking and muting hit the right place whatever the spelling.
+  "4580 one three 15" is a single region.
+- **Readings.** Each region is turned into a few candidate digit strings:
+  - each token read on its own: "15" stays 15, and "fifteen" or "חמש עשרה" becomes 15;
+  - word pairs read together: "forty five" or "ארבעים וחמש" becomes 45;
+  - with one repeated group dropped ("two three — yes — two three").
+  The candidates are checked with the checksums: Luhn and the card prefix for cards, mod-97 for IBAN, the check
+  digit for IDs. If one passes, the region is that kind, even with no cue word.
+- **When nothing validates** (inconsistent reading, a misheard digit, a correction), the **whole region** is masked
+  if a cue word is nearby and it holds at least 4 digits. The goal is to hide the passage, not to recover the
+  number, so a messy reading near "card", "code" or "קוד" is still hidden.
+- **Known misses**, kept in the tests as expected misses:
+  - no cue word, plus a garbled reading;
+  - a number read in pieces minutes apart;
+  - digits the transcriber wrote as non-number words.
+- Fixtures cover digits only, words only, mixed digits and words, mixed Hebrew and English, fillers, repeats and
+  corrections.
+
+#### The AI-based layer (optional, when an AI provider is set)
+- The analyzer receives the **redacted** text with placeholders such as `[כרטיס אשראי]` or `[code]`. So the
+  provider never sees what the rules caught.
+- One field is added to the existing analysis JSON: `sensitive_left`, a list of short quotes that still look
+  secret. There is no extra request or cost.
+- CallScribe finds those quotes in the stored text, masks them, and records them as spans.
+- It is a second opinion: it catches what the rules missed, in any language. It cannot un-send what it was shown,
+  which is why the rules come first.
+- Without an AI provider this layer is simply skipped. The rules still protect every destination, which answers
+  the "webhook without AI" case. Later, the planned on-device AI (`docs/plans/on-device-llm.md`) can play this role
+  without sending anything out.
+
+#### Webhook
+- **When the filter is on and a webhook is set, the export waits for transcription.**
+  - Move `STEP_EXPORT` after transcribe and analyze, in `ProcessWorker.doWork`.
+  - Calls that won't be transcribed keep exporting right away, unfiltered. The settings text says so.
+- **The export uploads a muted copy of the audio.**
+  - `AudioCompressor` already decodes to PCM and re-encodes. It will zero each span's time range, padded by
+    ±0.5 s.
+  - Span times come from the segment timestamps. Turning on `word_timestamps` in the RunPod request makes them
+    tighter.
+  - Samsung's original file is never changed.
+- New multipart fields, when available: `transcript` (masked), `summary`, and `sensitive_kinds`.
+- Setting: *Calls with hidden numbers* → **send muted** (default) / skip / send unchanged.
+
+#### Phase 1 scope (this build)
+- `privacy/StructureDetector.kt`, `privacy/LanguagePack.kt` (Hebrew and English tables),
+  `privacy/NumberWords.kt` (Hebrew and English number words → digits, keeping each digit's original position),
+  `privacy/SensitiveDetector.kt` (layers 1 and 2 combined, returns typed spans),
+  `privacy/Redactor.kt` (stored mask and AI placeholders). All pure Kotlin and unit-tested on the JVM.
+- **Transcription:** in `ProcessWorker.transcribe` on Done, detect, then store only the masked `transcriptText`
+  and `transcriptJson`, plus `sensitiveKinds` and `sensitiveSpansJson`. This needs DB v9, with ADD COLUMN only.
+- **Analysis:** `AnalysisPrompt` gets one line about the placeholders and a "never repeat numbers" rule, plus the
+  `sensitive_left` field. Its results are masked in.
+- **Webhook:** reorder the steps, mute the audio and add the new text fields.
+- **Notifications:** `VISIBILITY_PRIVATE` plus a public version for all call results. Raw transcript is never
+  shown for flagged calls.
+- **Existing calls:** a one-off background pass masks transcripts and summaries already stored.
+- **UI:**
+  - Settings → Privacy switch *Hide card, ID and code numbers* (Experimental, on by default), plus the webhook
+    choice;
+  - a 🔒 mark on the call page;
+  - **onboarding: one line in the ANALYSIS step and the setting in SetupState**, as the onboarding rule requires.
+- **Docs:** rewrite `docs/plans/secrets-in-recordings.md` §2 and §5 for the two layers and the webhook order, and
+  update the README privacy section.
+
+Later phases: the per-call "show the numbers" (re-transcribe) banner, more language packs, and the on-device
+screening pass before upload. These are unchanged from the existing plan.
+
+### Files
+- **New:** `app/src/main/java/app/callscribe/privacy/*`, `app/src/test/.../SensitiveDetectorTest.kt` (synthetic
+  fixtures only: published test cards, generated IDs, the ISO IBAN example).
+- **Changed:**
+  - `pipeline/ProcessWorker.kt` (step order, detect, export fields);
+  - `pipeline/AudioCompressor.kt` (mute ranges);
+  - `providers/AnalysisPrompt.kt` and the three analyzers' schema;
+  - `providers/ivrit/IvritRunPodTranscriber.kt` (`word_timestamps`);
+  - `data/Model.kt` and `data/Db.kt` (v9);
+  - `data/Settings.kt`;
+  - `pipeline/Notifier.kt`;
+  - `ui/SettingsScreens.kt`, `ui/CallDetailScreen.kt`;
+  - `ui/SetupState.kt`, `ui/Onboarding.kt`, `SetupStateTest`, `docs/plans/onboarding.md`.
+
+### Verification
+- **Unit tests:**
+  - positive and negative fixtures per kind, in Hebrew and English: phone numbers, prices and dates must not be
+    masked;
+  - Whisper-style (digits) and Zipformer-style (words) text;
+  - noise mutations;
+  - the redactor keeps text and segments consistent;
+  - the export waits for transcription when the filter is on.
+- **On the S20 FE:**
+  1. Record a test call that reads a published test card number and a fake code.
+  2. Transcribe it.
+  3. Check that the stored text is masked and the 🔒 mark shows.
+  4. Check that the AI request has no digits of the secret, using the debug log of the request size and a
+     placeholder count.
+  5. Check that the webhook receives muted audio, using a local test webhook. No real secrets anywhere; the repo
+     is public.

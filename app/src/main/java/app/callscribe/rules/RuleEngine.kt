@@ -212,7 +212,8 @@ data class RetentionImpact(
 
 /** Soft warnings for odd but allowed combinations. The editor shows them; nothing is blocked. */
 object PolicyChecks {
-    fun warnings(p: PolicyEntity): List<String> = buildList {
+    /** [cloudOn]: Drive backup is on; cloud warnings only matter then. */
+    fun warnings(p: PolicyEntity, cloudOn: Boolean = true): List<String> = buildList {
         val tagPolicy = p.target == PolicyTarget.TAG
         if (!tagPolicy && !p.transcribe && p.audioRetentionDays >= 0) {
             add("New calls aren't transcribed, so recordings will be deleted without a transcript.")
@@ -221,8 +222,27 @@ object PolicyChecks {
             add("The transcript is deleted before the recording.")
         }
         val cloudAudio = CloudRetention.audioDays(p)
-        if (cloudAudio >= 0 && (p.audioRetentionDays < 0 || cloudAudio < p.audioRetentionDays)) {
+        if (cloudOn && cloudAudio >= 0 && (p.audioRetentionDays < 0 || cloudAudio < p.audioRetentionDays)) {
             add("The cloud copy expires before the phone copy, so the backup won't cover older recordings.")
         }
+    }
+}
+
+/**
+ * The four caller-type policies shown as one "All callers" policy while they are equal. UI only: the database
+ * keeps four rows and the resolver is unchanged.
+ */
+object CallerTypePolicies {
+    private fun settingsOf(p: PolicyEntity) = p.copy(id = 0, callerType = null, appliesFromSec = 0)
+
+    fun of(policies: List<PolicyEntity>) = policies.filter { it.target == PolicyTarget.CALLER_TYPE && it.callerType != null }
+        .sortedBy { it.callerType!!.ordinal }
+
+    /** True when every caller type has the same settings (or there are none). Pure — unit-tested. */
+    fun uniform(policies: List<PolicyEntity>): Boolean = of(policies).map(::settingsOf).distinct().size <= 1
+
+    /** [template]'s settings written onto every caller-type policy, keeping each row's id, type and start date. */
+    fun applyAll(policies: List<PolicyEntity>, template: PolicyEntity): List<PolicyEntity> = of(policies).map {
+        template.copy(id = it.id, callerType = it.callerType, appliesFromSec = template.appliesFromSec)
     }
 }

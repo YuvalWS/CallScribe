@@ -81,7 +81,7 @@ internal fun Section(title: String) = Text(title, style = MaterialTheme.typograp
 
 @Composable
 fun SettingsScreen(
-    graph: AppGraph, onBack: () -> Unit, onProviders: () -> Unit, onRules: () -> Unit, onRetention: () -> Unit,
+    graph: AppGraph, onBack: () -> Unit, onProviders: () -> Unit, onRules: () -> Unit,
     onRunSetup: () -> Unit, onBackup: () -> Unit, onLog: () -> Unit, onNotifications: () -> Unit,
     onAdvanced: () -> Unit,
 ) {
@@ -95,20 +95,15 @@ fun SettingsScreen(
         setupStatus?.recommendations()?.filter { it !in dismissed }?.takeIf { it.isNotEmpty() }?.let { list ->
             Recommendations(list) { r -> RecommendationPrefs.dismiss(ctx, r); dismissed = RecommendationPrefs.dismissed(ctx) }
         }
-        NavRow("Transcription & AI providers", "Your RunPod endpoint and your AI provider (Gemini, OpenRouter, Claude)", onProviders)
-        NavRow("Processing & retention policies", "Per caller type or contact: transcribe, summarize, how long to keep", onRules)
-        NavRow("Retention review", "Recordings past their retention period", onRetention)
-        NavRow("Google Drive backup", "Transcripts, policies and optionally recordings in your own Drive", onBackup)
-        NavRow("Notifications", "Call results, spam calls, problems: what alerts you and how", onNotifications)
-        NavRow("Advanced", "Recordings folder, export to your own server (webhook)", onAdvanced)
-        NavRow("Run setup again", "Permissions, call recording, background, providers and starting policy", onRunSetup)
+        NavRow("Transcription & AI providers", onClick = onProviders)
+        NavRow("Policies & retention", onClick = onRules)
+        NavRow("Google Drive backup", onClick = onBackup)
+        NavRow("Notifications", onClick = onNotifications)
+        NavRow("Advanced", "Recordings folder, webhook", onAdvanced)
+        NavRow("Run setup again", onClick = onRunSetup)
         HorizontalDivider()
 
-        Section("Background")
-        Text(
-            "Two separate settings keep automatic processing on time. Both are recommended.",
-            style = MaterialTheme.typography.bodySmall,
-        )
+        SectionWithInfo("Background", "Two separate settings keep automatic processing on time. Both are recommended.")
         val unrestricted = setupStatus?.batteryUnrestricted == true
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(
@@ -118,16 +113,17 @@ fun SettingsScreen(
             )
             Text(if (unrestricted) "Battery: Unrestricted" else "Battery: Optimized (not done)", style = MaterialTheme.typography.titleSmall)
         }
-        Text("Android's battery setting for this app: App info → Battery → Unrestricted.", style = MaterialTheme.typography.bodySmall)
         OutlinedButton(onClick = {
             runCatching { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.fromParts("package", ctx.packageName, null))) }
         }) { Text("Open app info") }
-        Text("Never sleeping apps (Samsung)", style = MaterialTheme.typography.titleSmall)
-        Text(
-            "Samsung's own list: Settings → Battery → Background usage limits → Never sleeping apps → add CallScribe. " +
-                "Android doesn't let apps check this one, so it has no status.",
-            style = MaterialTheme.typography.bodySmall,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Never sleeping apps (Samsung)", style = MaterialTheme.typography.titleSmall)
+            InfoButton(
+                "Never sleeping apps",
+                "Samsung's own list: Settings → Battery → Background usage limits → Never sleeping apps → add CallScribe. " +
+                    "Android doesn't let apps check this one, so it has no status.",
+            )
+        }
         OutlinedButton(onClick = {
             runCatching { ctx.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
         }) { Text("Open battery settings") }
@@ -227,17 +223,13 @@ private fun Recommendations(items: List<Recommendation>, onDismiss: (Recommendat
 private fun Troubleshooting(onLog: () -> Unit) {
     val ctx = LocalContext.current
     var detailed by remember { mutableStateOf(app.callscribe.Logx.detailed) }
-    Section("Troubleshooting")
-    Text(
+    SectionWithInfo(
+        "Troubleshooting",
         "CallScribe keeps a short log on the phone (no names, numbers, transcripts or keys) that you can share when " +
-            "something goes wrong. Errors and important events are always logged; detailed logs add every step.",
-        style = MaterialTheme.typography.bodySmall,
+            "something goes wrong. Errors and important events are always logged; detailed logs add every step. " +
+            "Over USB: adb shell setprop log.tag.CallScribe DEBUG",
     )
     SwitchRow("Detailed logs", detailed) { v -> app.callscribe.Logx.setDetailed(v); detailed = app.callscribe.Logx.detailed }
-    Text(
-        "Over USB you can also switch them on with: adb shell setprop log.tag.CallScribe DEBUG",
-        style = MaterialTheme.typography.bodySmall,
-    )
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button(onClick = onLog) { Text("View log") }
         OutlinedButton(onClick = { LogView.share(ctx) }) { Text("Share log") }
@@ -246,10 +238,10 @@ private fun Troubleshooting(onLog: () -> Unit) {
 }
 
 @Composable
-internal fun NavRow(title: String, subtitle: String, onClick: () -> Unit) {
-    Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 8.dp)) {
+internal fun NavRow(title: String, subtitle: String? = null, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 10.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium)
-        Text(subtitle, style = MaterialTheme.typography.bodySmall)
+        subtitle?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
     }
 }
 
